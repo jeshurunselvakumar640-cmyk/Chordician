@@ -4,7 +4,8 @@ import { safeFetchHtml } from '../services/urlFetcher.js';
 import { parseHtmlToSong } from '../parsers/genericParser.js';
 import { analyzeSongTextWithChordexAI } from '../services/chordexTextAnalyzer.js';
 import { normalizeSongData } from '../services/songNormalizer.js';
-import { searchSongAcrossInternet } from '../services/internetSongCrawler.js';
+import { searchInternetSongsWithTavily } from '../services/tavilySearchService.js';
+import { sanitizeInternetSongContent, isValidChordSheetContent } from '../services/internetSanitizer.js';
 
 const router = Router();
 
@@ -137,6 +138,14 @@ router.post(['/import-url', '/api/import-url'], async (req, res) => {
 
     const statusCode = ['INVALID_URL', 'BLOCKED_URL'].includes(errorCode)
       ? 400
+      : errorCode === 'AUTH_REQUIRED'
+      ? 401
+      : errorCode === 'ACCESS_DENIED'
+      ? 403
+      : errorCode === 'NOT_FOUND'
+      ? 404
+      : ['NO_CHORDS_FOUND', 'NON_HTML', 'NO_SONG_CONTENT', 'CONTENT_TOO_LARGE'].includes(errorCode)
+      ? 422
       : errorCode === 'FETCH_TIMEOUT'
       ? 504
       : 500;
@@ -214,8 +223,8 @@ router.post(['/chordex/analyze-text', '/api/chordex/analyze-text'], async (req, 
 });
 
 /**
- * Endpoint for "Import from Internet" multi-source prioritized fallback crawler.
- * Searches strictly across the 6 allowlisted sources in order.
+ * Endpoint for "Import from Internet" powered by Tavily Search API.
+ * Returns ranked webpage search results containing chord charts.
  */
 router.post(['/import-internet/search', '/api/import-internet/search'], async (req, res) => {
   const clientIp = req.ip || req.connection?.remoteAddress || 'unknown';
@@ -228,20 +237,29 @@ router.post(['/import-internet/search', '/api/import-internet/search'], async (r
     });
   }
 
-  const trimmedQuery = query.trim().toLowerCase();
-  const searchCacheKey = `search:${trimmedQuery}`;
+  const { query } = req.body || {};
+  if (!query || typeof query !== 'string' || !query.trim()) {
+    return res.status(400).json({
+      success: false,
+      error: 'Please enter a song title to search.',
+      code: 'EMPTY_QUERY'
+    });
+  }
+
+  const cleanQuery = query.trim().slice(0, 160);
+  const searchCacheKey = `tavily:${cleanQuery.toLowerCase()}`;
 
   if (urlResponseCache.has(searchCacheKey)) {
     const cached = urlResponseCache.get(searchCacheKey);
     if (Date.now() - cached.timestamp < URL_CACHE_TTL_MS) {
-      console.log(`[Import Internet Search] Cache hit for "${query.trim()}" (0ms response)`);
+      console.log(`[Import Internet Search] Cache hit for "${cleanQuery}"`);
       return res.json(cached.result);
     }
   }
 
   try {
-    const result = await searchSongAcrossInternet(query.trim());
-    
+    const result = await searchInternetSongsWithTavily(cleanQuery);
+
     if (result && result.success) {
       if (urlResponseCache.size >= MAX_URL_CACHE_SIZE) {
         const firstKey = urlResponseCache.keys().next().value;
@@ -253,13 +271,140 @@ router.post(['/import-internet/search', '/api/import-internet/search'], async (r
       });
     }
 
-    return res.json(result);
+    const status =
+      result?.code === 'TAVILY_NOT_CONFIGURED' ? 503
+      : result?.code === 'TAVILY_AUTH_ERROR' ? 401
+      : result?.code === 'TAVILY_RATE_LIMIT' ? 429
+      : 200;
+
+    return res.status(status).json(result);
   } catch (err) {
     console.error('[Import Internet Search Error]:', err.message || err);
-    return res.status(500).json({
+    const httpStatus = err.status || (err.code === 'SEARCH_TIMEOUT' ? 504 : 500);
+    return res.status(httpStatus).json({
       success: false,
-      error: err.message || 'Failed to search across internet sources.',
-      code: 'SEARCH_FAILED'
+      error: err.message || 'Failed to search internet chord sources.',
+      code: err.code || 'SEARCH_FAILED'
+    });
+  }
+});
+
+/**
+ * Endpoint to safely fetch & extract chord chart content from a user-selected search result URL.
+ */
+router.post(['/import-internet/extract', '/api/import-internet/extract'], async (req, res) => {
+  const clientIp = req.ip || req.connection?.remoteAddress || 'unknown';
+
+  if (!checkRateLimit(clientIp)) {
+    return res.status(429).json({
+      success: false,
+      error: 'Too many import requests. Please wait a moment and try again.',
+      code: 'RATE_LIMITED'
+    });
+  }
+
+  const { url, title: hintTitle } = req.body || {};
+  if (!url || typeof url !== 'string' || !url.trim()) {
+    return res.status(400).json({
+      success: false,
+      error: 'Missing webpage URL to extract.',
+      code: 'INVALID_URL'
+    });
+  }
+
+  const targetUrl = url.trim();
+  const extractCacheKey = `extract:${targetUrl}`;
+  if (urlResponseCache.has(extractCacheKey)) {
+    const cached = urlResponseCache.get(extractCacheKey);
+    if (Date.now() - cached.timestamp < URL_CACHE_TTL_MS) {
+      console.log(`[Import Internet Extract] Cache hit for "${targetUrl}"`);
+      return res.json(cached.result);
+    }
+  }
+
+  try {
+    const validation = await validateUrl(targetUrl);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        error: validation.error,
+        code: validation.code || 'INVALID_URL'
+      });
+    }
+
+    const fetchResult = await safeFetchHtml(validation.url);
+    const finalDomain = new URL(fetchResult.finalUrl).hostname.toLowerCase().replace(/^www\./, '');
+
+    const sanitizedText = sanitizeInternetSongContent(fetchResult.html, finalDomain);
+    const { song, warnings } = await parseHtmlToSong(fetchResult.html, fetchResult.finalUrl);
+
+    const chordLineCount = (song?.sections || []).reduce(
+      (acc, sec) => acc + (sec.rows || []).filter((r) => r.type === 'chords' && String(r.content || '').trim().length > 0).length,
+      0
+    );
+
+    const hasValidChords = chordLineCount > 0 || isValidChordSheetContent(sanitizedText);
+    if (!hasValidChords) {
+      return res.status(422).json({
+        success: false,
+        code: 'NO_CHORDS_FOUND',
+        error: 'No reliable chord chart was found on this page. Please pick another search result or paste chords manually in Smart Paste.'
+      });
+    }
+
+    // Build fallback plain text from parsed song sections if sanitizer trimmed too aggressively
+    let previewRawContent = sanitizedText;
+    if (!previewRawContent || previewRawContent.trim().length < 20) {
+      previewRawContent = (song?.sections || [])
+        .map((sec) => {
+          const lines = (sec.rows || []).map((r) => r.content || '').filter(Boolean);
+          return `[${sec.name || 'Section'}]\n${lines.join('\n')}`;
+        })
+        .join('\n\n');
+    }
+
+    const payload = {
+      success: true,
+      sourceUrl: fetchResult.finalUrl,
+      sourceName: finalDomain,
+      title: song?.title && song.title !== 'Untitled Song' ? song.title : (hintTitle || 'Imported Song'),
+      artist: song?.artist || '',
+      key: song?.originalKey || 'C',
+      rawContent: previewRawContent,
+      song,
+      warnings: warnings || []
+    };
+
+    if (urlResponseCache.size >= MAX_URL_CACHE_SIZE) {
+      const firstKey = urlResponseCache.keys().next().value;
+      urlResponseCache.delete(firstKey);
+    }
+    urlResponseCache.set(extractCacheKey, {
+      result: payload,
+      timestamp: Date.now()
+    });
+
+    return res.json(payload);
+  } catch (err) {
+    console.error('[Import Internet Extract Error]:', err.message || err);
+    const errorCode = err.code || 'EXTRACT_FAILED';
+    const statusCode = ['INVALID_URL', 'BLOCKED_URL'].includes(errorCode)
+      ? 400
+      : errorCode === 'AUTH_REQUIRED'
+      ? 401
+      : errorCode === 'ACCESS_DENIED'
+      ? 403
+      : errorCode === 'NOT_FOUND'
+      ? 404
+      : ['NO_CHORDS_FOUND', 'NON_HTML', 'NO_SONG_CONTENT', 'CONTENT_TOO_LARGE'].includes(errorCode)
+      ? 422
+      : errorCode === 'FETCH_TIMEOUT'
+      ? 504
+      : 500;
+    return res.status(statusCode).json({
+      success: false,
+      error: err.message || 'Unable to extract chord chart from this webpage.',
+      code: errorCode
     });
   }
 });

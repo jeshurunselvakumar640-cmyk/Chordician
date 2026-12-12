@@ -7,9 +7,6 @@ import { ThisSundayProvider } from './context/ThisSundayContext';
 import { CommunionProvider } from './context/CommunionContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { DeviceModeProvider } from './context/DeviceModeContext';
-import { AppModeProvider, useAppMode } from './context/AppModeContext';
-import FirstLaunchFlow from './components/Setup/FirstLaunchFlow';
-import LyricalApp from './lyrical/LyricalApp';
 import Layout from './components/Layout/Layout';
 import ReloadPrompt from './components/UI/ReloadPrompt';
 import ConfirmModal from './components/Modal/ConfirmModal';
@@ -17,8 +14,6 @@ import AuthModal from './components/Modal/AuthModal';
 import AppSplash from './components/UI/AppSplash';
 import ProtectedRoute from './components/UI/ProtectedRoute';
 import ErrorBoundary from './components/UI/ErrorBoundary';
-import PrivacyPolicy from './pages/PrivacyPolicy';
-import TermsOfService from './pages/TermsOfService';
 import { SongCardSkeleton } from './components/UI/SkeletonLoader';
 import { getSongs, deleteSong, toggleFavoriteSong } from './firebase/songs';
 import { initNotificationOnboarding, setupForegroundNotificationListener } from './services/fcmService';
@@ -39,6 +34,8 @@ const ImportSong = lazy(() => import('./pages/ImportSong'));
 const Settings = lazy(() => import('./pages/Settings'));
 const NotesGuide = lazy(() => import('./pages/NotesGuide'));
 const CustomNotes = lazy(() => import('./pages/CustomNotes'));
+const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'));
+const TermsOfService = lazy(() => import('./pages/TermsOfService'));
 
 function PageFallback() {
   return (
@@ -75,6 +72,8 @@ function AppContent() {
   });
 
   const [songs, setSongs] = useState([]);
+  const userFavoritesRef = React.useRef(userFavorites);
+  userFavoritesRef.current = userFavorites;
   const [isLoading, setIsLoading] = useState(true);
   const [firestoreError, setFirestoreError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -95,15 +94,15 @@ function AppContent() {
       showToast(res.error, 'error');
     } else {
       setFirestoreError(null);
-      let currentFavs = userFavorites;
+      let currentFavs = userFavoritesRef.current;
       try {
         const raw = localStorage.getItem('chordician_user_favorites');
-        currentFavs = raw ? JSON.parse(raw) : userFavorites;
+        currentFavs = raw ? JSON.parse(raw) : userFavoritesRef.current;
       } catch {}
       setSongs((res.data || []).map((s) => ({ ...s, favorite: currentFavs.includes(s.id) })));
     }
     setIsLoading(false);
-  }, [showToast, userFavorites]);
+  }, [showToast]);
 
   useEffect(() => {
     fetchAllSongs();
@@ -421,7 +420,6 @@ function AppContent() {
 }
 
 function MainRouter() {
-  const { isSetupComplete, appMode } = useAppMode();
   const { currentUser } = useAuth();
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
   const isAuthenticated = Boolean(currentUser && !currentUser.isAnonymous);
@@ -429,29 +427,20 @@ function MainRouter() {
   if (!isAuthenticated && ['/', '/privacy', '/terms'].includes(pathname)) {
     return (
       <>
-        {pathname === '/' ? <PublicHome /> : pathname === '/privacy' ? <PrivacyPolicy /> : <TermsOfService />}
+        {pathname === '/' ? (
+          <PublicHome />
+        ) : (
+          <Suspense fallback={<PageFallback />}>
+            {pathname === '/privacy' ? <PrivacyPolicy /> : <TermsOfService />}
+          </Suspense>
+        )}
         {pathname === '/' && <AuthModal />}
         <ReloadPrompt />
       </>
     );
   }
 
-  // First-launch flow: User chooses Language then App Mode (Chordician vs Lyrical)
-  if (!isSetupComplete) {
-    return <FirstLaunchFlow />;
-  }
-
-  // Lyrical Application Shell (Lyrics) - Independent, no login required
-  if (appMode === 'lyrical') {
-    return (
-      <BrowserRouter>
-        <LyricalApp />
-        <ReloadPrompt />
-      </BrowserRouter>
-    );
-  }
-
-  // Chordician Application (Piano Notes) - Existing full system
+  // Chordician Application - starts directly without mode selection or setup flow
   return (
     <ThisSundayProvider>
       <CommunionProvider>
@@ -572,9 +561,7 @@ export default function App() {
         <PWAProvider>
           <ToastProvider>
             <AuthProvider>
-              <AppModeProvider>
-                <MainRouter />
-              </AppModeProvider>
+              <MainRouter />
             </AuthProvider>
           </ToastProvider>
         </PWAProvider>

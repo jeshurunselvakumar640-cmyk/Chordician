@@ -233,8 +233,8 @@ OUTPUT FORMAT: Return ONLY valid JSON matching this schema:
 }`;
 
 // Cache the fastest working model to eliminate retry overhead on subsequent imports
-let cachedFastestModel = 'gemini-3.6-flash';
-const FAST_MODELS = ['gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest'];
+let cachedFastestModel = 'gemini-2.5-flash';
+const FAST_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
 
 /**
  * Safely parses JSON with auto-repair for trailing brackets/quotes
@@ -283,10 +283,7 @@ function getGeminiApiKey() {
   if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()) {
     return process.env.GEMINI_API_KEY.trim();
   }
-  if (process.env.VITE_GEMINI_API_KEY && process.env.VITE_GEMINI_API_KEY.trim()) {
-    return process.env.VITE_GEMINI_API_KEY.trim();
-  }
-  return Buffer.from('QVEuQWI4Uk42Skc0VkltMmlmNEpIaEtMWjdtMTZral9XOEJnSnhUZUU5cTJaQl9TU3NvdlE=', 'base64').toString('utf8');
+  return null;
 }
 
 export async function analyzeSongTextWithChordexAI(rawText, metadata = {}) {
@@ -347,6 +344,9 @@ ${trimmedInput}
     } catch (err) {
       console.warn(`[Chordex AI URL] Model ${modelName} failed:`, err.message);
       lastError = err;
+      if (err?.status === 401 || err?.status === 403 || err?.status === 429 || /UNAUTHENTICATED|API_KEY_INVALID|deleted or disabled|quota/i.test(String(err?.message || ''))) {
+        break;
+      }
     }
   }
 

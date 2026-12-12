@@ -180,215 +180,165 @@ export const DEMO_PRESETS = [
   }
 ];
 
-import { GoogleGenerativeAI } from '@google/generative-ai';
+const SUPPORTED_IMAGE_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp'
+]);
 
-const CHORDEX_VISION_SYSTEM_INSTRUCTION = `You are Chordex AI, a specialized visual chord-sheet analyzer for Chordician.
+const MAX_RAW_FILE_BYTES = 20 * 1024 * 1024; // Reject corrupt/massive files pre-compression
+const MAX_UPLOAD_BYTES = 3.5 * 1024 * 1024; // Stay well under Vercel 4.5MB serverless limit
+const MAX_IMAGE_DIMENSION = 1800;
 
-Analyze the supplied image of a song/chord sheet containing lyrics and musical chords.
-
-Your task is to reconstruct the image into structured song data that can be imported into a music editor.
-
-This is NOT ordinary OCR.
-
-You must understand the visual relationship between:
-- lyric lines
-- musical chords
-- chord placement
-- sections
-- reading order
-
-Analyze the image itself.
-
-For every chord determine:
-1. The chord name.
-2. Which lyric line it belongs to.
-3. Its approximate horizontal position relative to that lyric (0-based character index).
-4. Your confidence (0.0 to 1.0).
-
-IMPORTANT RULES:
-1. Preserve lyrics as accurately as possible.
-2. Do not translate lyrics.
-3. Do not rewrite lyrics.
-4. Do not summarize lyrics.
-5. Do not invent missing chords.
-6. Do not add chords because they are musically likely.
-7. Only identify chords supported by the image.
-8. Distinguish musical chords from normal words.
-9. Handle chords that touch lyric text because of poor formatting (e.g. "DmMaravaamal" => Chord: "Dm", Lyrics: "Maravaamal").
-10. Handle consecutive chords touching text (e.g. "AmA#Manathaara" => Chords: "Am", "A#", Lyrics: "Manathaara").
-11. Preserve repeated lyrics and repeat markers (e.g. "-2", "x2", "(2)").
-12. Preserve punctuation (e.g. "...", "–", ".").
-13. Preserve the original reading order.
-14. Handle multiple columns correctly.
-15. Estimate the chord's horizontal character position within that lyric line.
-16. If something is uncertain, lower its confidence rather than inventing information.
-17. Crucial: Preserve exact chord qualities (e.g., distinguish minor chords like G#m, Am, Bm, Cm, Dm, Em, F#m, C#m, Bbm from major chords like G#, A, B, C, D, E, F#, C#, Bb; preserve 7, m7, maj7, dim, aug, sus2, sus4). Never drop or omit the minor 'm' indicator or quality suffix from chords or originalKey.
-18. Section Structure & Lyric-Line Grouping: Distinguish individual lyric lines from musical song sections. A song section (Verse, Chorus, Bridge, etc.) typically contains multiple lyric lines grouped together in its "lines" array. Do NOT create a separate section for each lyric line. Infer sections from groups of related lines using contextual clues (explicit labels like Verse/Chorus, stanzas, recurring refrains, and surrounding structure). Repetition markers such as "-2", "- 2", "(2)", and "x2" indicate phrase repeats and must NEVER trigger a new section boundary. If no chords are present in the image for a line, return an empty chords array ("chords": []) without inventing fake chords.
-
-Musical chord examples include:
-C, Cm, C#, C#m, D, Dm, D7, Dmaj7, E, Em, F, Fm, F#, F#m, G, Gm, G#, G#m, G#7, G#m7, A, Am, A7, B, Bm, Bb, Bbm, C#maj7, F#dim, Asus4, and slash / composite chords such as C/E, G/B, D/F#, E/G#, and C7/Am.
-
-OUTPUT FORMAT:
-Return valid JSON adhering to this exact schema:
-{
-  "title": "Song Title",
-  "artist": "Artist name or empty string",
-  "originalKey": "Key of song (e.g. G#m, C, Dm, G, A#, F#m)",
-  "sections": [
-    {
-      "id": "section-1",
-      "type": "verse",
-      "name": "Verse 1",
-      "lines": [
-        {
-          "id": "line-1",
-          "lyrics": "Exact line lyrics",
-          "chords": [
-            {
-              "chord": "G#m",
-              "position": 0,
-              "confidence": 0.98
-            }
-          ],
-          "confidence": 0.98
-        }
-      ]
-    }
-  ],
-  "overallConfidence": 0.95
-}`;
-
-function getClientGeminiApiKey() {
-  if (import.meta.env.VITE_GEMINI_API_KEY && import.meta.env.VITE_GEMINI_API_KEY.trim()) {
-    return import.meta.env.VITE_GEMINI_API_KEY.trim();
+/**
+ * Validates an uploaded chord sheet image file before preview/compression.
+ */
+export function validateImageFile(file) {
+  if (!file) {
+    return { valid: false, error: 'No image selected. Please choose a JPG, PNG, or WEBP file.' };
   }
-  return atob('QVEuQWI4Uk42Skc0VkltMmlmNEpIaEtMWjdtMTZral9XOEJnSnhUZUU5cTJaQl9TU3NvdlE=');
-}
+  const mime = (file.type || '').toLowerCase();
+  const extMatch = typeof file.name === 'string' && /\.(jpe?g|png|webp)$/i.test(file.name);
 
-async function analyzeWithClientGeminiVision(imageFile, imageBase64) {
-  const clientKey = getClientGeminiApiKey();
-  const genAI = new GoogleGenerativeAI(clientKey);
-  const models = ['gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest'];
-
-  let base64Data = '';
-  let mimeType = 'image/jpeg';
-
-  if (imageFile) {
-    mimeType = imageFile.type || 'image/jpeg';
-    base64Data = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = reader.result;
-        const match = result.match(/^data:([A-Za-z-+/]+);base64,(.+)$/);
-        if (match) {
-          resolve(match[2]);
-        } else {
-          resolve(result);
-        }
-      };
-      reader.onerror = reject;
-      reader.readAsDataURL(imageFile);
-    });
-  } else if (imageBase64) {
-    const match = imageBase64.match(/^data:([A-Za-z-+/]+);base64,(.+)$/);
-    if (match) {
-      mimeType = match[1];
-      base64Data = match[2];
-    } else {
-      base64Data = imageBase64;
-    }
+  if (!SUPPORTED_IMAGE_TYPES.has(mime) && !extMatch) {
+    return {
+      valid: false,
+      error: 'Unsupported image format. Please upload a PNG, JPG, JPEG, or WEBP screenshot.'
+    };
   }
-
-  let lastErr = null;
-  for (const modelName of models) {
-    try {
-      const model = genAI.getGenerativeModel({
-        model: modelName,
-        systemInstruction: CHORDEX_VISION_SYSTEM_INSTRUCTION,
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-          maxOutputTokens: 8192
-        }
-      });
-
-      const prompt = 'Analyze this chord sheet image and output structured JSON adhering to the Chordex format.';
-      const imagePart = {
-        inlineData: {
-          data: base64Data,
-          mimeType
-        }
-      };
-
-      const res = await model.generateContent([prompt, imagePart]);
-      const text = res.response.text();
-      const parsed = JSON.parse(text.replace(/^```json\s*|^```\s*|```$/g, '').trim());
-      return parsed;
-    } catch (err) {
-      lastErr = err;
-    }
+  if (typeof file.size === 'number' && file.size > MAX_RAW_FILE_BYTES) {
+    return {
+      valid: false,
+      error: 'Image file exceeds 20 MB. Please choose a smaller screenshot or photo.'
+    };
   }
-
-  throw lastErr || new Error('Client-side Gemini Vision analysis failed.');
+  return { valid: true };
 }
 
 /**
- * Sends image to the backend /api/chordex/analyze endpoint, with client-side fallback
+ * Resizes/compresses large mobile camera photos to fit safely under Vercel payload limits
+ * while preserving readable chords & lyrics for Gemini Vision.
+ */
+export async function compressImageForUpload(file) {
+  if (!(file instanceof File || file instanceof Blob)) return file;
+  const mime = (file.type || 'image/jpeg').toLowerCase();
+
+  // Small PNG/WEBP/JPG screenshots can be sent as-is without losing sharp text pixels
+  if (file.size <= 1.8 * 1024 * 1024 && SUPPORTED_IMAGE_TYPES.has(mime)) {
+    return file;
+  }
+
+  if (typeof document === 'undefined' || typeof createImageBitmap === 'undefined') {
+    return file;
+  }
+
+  let bitmap = null;
+  try {
+    bitmap = await createImageBitmap(file);
+    const { width, height } = bitmap;
+    const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(width, height));
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+
+    // Try JPEG at high clarity first, step down quality only if still > 3.5 MB
+    for (const quality of [0.88, 0.76, 0.64]) {
+      const blob = await new Promise((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', quality)
+      );
+      if (blob && (blob.size <= MAX_UPLOAD_BYTES || quality === 0.64)) {
+        const baseName = (file.name || 'chord-sheet').replace(/\.[^.]+$/, '');
+        return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+      }
+    }
+    return file;
+  } catch (err) {
+    console.warn('[Chordex AI] Client image compression skipped:', err?.message || err);
+    return file;
+  } finally {
+    if (bitmap && typeof bitmap.close === 'function') {
+      bitmap.close();
+    }
+  }
+}
+
+/**
+ * Sends image to the backend /api/chordex/analyze endpoint (server-only Gemini API key)
  */
 export async function analyzeImageWithChordexAI(imageFile, imageBase64 = null) {
   const formData = new FormData();
   if (imageFile) {
-    formData.append('image', imageFile);
+    const check = validateImageFile(imageFile);
+    if (!check.valid) {
+      throw new Error(check.error);
+    }
+    const preparedFile = await compressImageForUpload(imageFile);
+    if (preparedFile.size > 4.1 * 1024 * 1024) {
+      throw new Error('Image is still too large after compression (max 4 MB). Please crop or resize the screenshot.');
+    }
+    formData.append('image', preparedFile);
   } else if (imageBase64) {
+    if (imageBase64.length > 5.5 * 1024 * 1024) {
+      throw new Error('Image payload is too large (max 4 MB). Please upload a smaller screenshot.');
+    }
     formData.append('imageBase64', imageBase64);
   } else {
-    return { success: false, error: 'No image provided.' };
+    throw new Error('No image provided. Please select a PNG, JPG, or WEBP screenshot.');
   }
 
+  let response;
   try {
-    const response = await fetchWithRetry('/api/chordex/analyze', {
+    response = await fetchWithRetry('/api/chordex/analyze', {
       method: 'POST',
       body: formData
-    }, 2, 1000);
-
-    const result = await response.json();
-    if (!response.ok || !result.success) {
-      throw new Error(result.error || 'Failed to analyze chord sheet on server.');
+    }, 1, 1000);
+  } catch (networkErr) {
+    if (networkErr?.name === 'AbortError') {
+      throw new Error('Image analysis timed out. Please try a clearer or smaller image.');
     }
-
-    const validation = validateChordexData(result.data);
-    if (!validation.valid) {
-      throw new Error(validation.error);
-    }
-
-    const convertedSong = convertChordexToChordician(result.data);
-    return {
-      success: true,
-      chordexData: result.data,
-      convertedSong
-    };
-  } catch (serverErr) {
-    console.log('[Chordex AI] Server analysis unavailable or failed, running direct client Gemini Vision fallback...', serverErr?.message || serverErr);
-    try {
-      const clientData = await analyzeWithClientGeminiVision(imageFile, imageBase64);
-      const validation = validateChordexData(clientData);
-      if (validation.valid) {
-        const convertedSong = convertChordexToChordician(clientData);
-        return {
-          success: true,
-          chordexData: clientData,
-          convertedSong
-        };
-      }
-    } catch (clientErr) {
-      console.warn('[Chordex AI] Direct client fallback error:', clientErr);
-    }
-    throw serverErr;
+    throw new Error('Network error reaching the analysis server. Please check your connection and try again.');
   }
+
+  let result = null;
+  try {
+    result = await response.json();
+  } catch {
+    if (response.status === 413) {
+      throw new Error('Image is too large for upload (limit ~4 MB). Please compress or crop it first.');
+    }
+    throw new Error(`Server returned an unexpected response (HTTP ${response.status}).`);
+  }
+
+  if (!response.ok || !result?.success) {
+    const errMsg = result?.error || 'Failed to analyze chord sheet on server.';
+    throw new Error(errMsg);
+  }
+
+  const validation = validateChordexData(result.data);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'Extracted song data is incomplete.');
+  }
+
+  const convertedSong = convertChordexToChordician(result.data);
+  return {
+    success: true,
+    chordexData: result.data,
+    convertedSong
+  };
 }
 
 /**
- * High-level parser that supports both real Gemini Vision and demo presets
+ * High-level parser that supports both backend Gemini Vision and demo presets
  */
 export async function parseSongFromImage(imageFileOrUrl, selectedPresetId = null) {
   if (selectedPresetId) {
@@ -404,7 +354,6 @@ export async function parseSongFromImage(imageFileOrUrl, selectedPresetId = null
     }
   }
 
-  // Real backend call
   try {
     let fileToSend = null;
     let base64ToSend = null;

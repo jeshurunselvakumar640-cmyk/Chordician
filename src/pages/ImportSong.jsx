@@ -23,7 +23,7 @@ import {
   Edit3,
   Eye
 } from 'lucide-react';
-import { parseSongFromImage, DEMO_PRESETS } from '../services/aiSongParser.js';
+import { parseSongFromImage, validateImageFile, DEMO_PRESETS } from '../services/aiSongParser.js';
 import {
   importSongFromUrl,
   restructureSongTextWithChordexAI,
@@ -36,6 +36,7 @@ import SectionViewer from '../components/SongView/SectionViewer';
 import LinkedChordPreviewEditor from '../components/SongView/LinkedChordPreviewEditor';
 import KeyBadge from '../components/UI/KeyBadge';
 import ImportInternetModal from '../components/Modal/ImportInternetModal';
+import { ALL_KEYS } from '../utils/musicConstants.js';
 
 /**
  * Chordex Musical Scan Loading Experience
@@ -119,14 +120,17 @@ export default function ImportSong() {
   // Active Import Tab: 'url' | 'paste' | 'image'
   const [activeTab, setActiveTab] = useState('url');
 
-  // Internet Search & Import Modal State
+  // Internet Search & Import Modal State (persisted while user picks results)
   const [isInternetModalOpen, setIsInternetModalOpen] = useState(false);
+  const [internetSearchQuery, setInternetSearchQuery] = useState('');
+  const [internetSearchResults, setInternetSearchResults] = useState([]);
 
   // URL Import State
   const [urlInput, setUrlInput] = useState('');
   const [selectedUrlPreset, setSelectedUrlPreset] = useState(null);
   const [isAnalyzingUrl, setIsAnalyzingUrl] = useState(false);
   const [urlLoadingStep, setUrlLoadingStep] = useState(1);
+  const [urlError, setUrlError] = useState(null);
 
   // Smart Paste Text State
   const [textInput, setTextInput] = useState('');
@@ -144,6 +148,7 @@ export default function ImportSong() {
   const [isAnalyzingImage, setIsAnalyzingImage] = useState(false);
   const [imageLoadingStep, setImageLoadingStep] = useState(1);
   const [imageLoadingMessage, setImageLoadingMessage] = useState('Reading & preprocessing image...');
+  const [imageError, setImageError] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
 
   // Universal Analysis Result & Preview State
@@ -167,6 +172,7 @@ export default function ImportSong() {
 
     setIsAnalyzingUrl(true);
     setUrlLoadingStep(1);
+    setUrlError(null);
     setAnalysisResult(null);
 
     // Multi-stage progressive loading steps for thorough, deep AI reconstruction
@@ -182,15 +188,20 @@ export default function ImportSong() {
       setIsAnalyzingUrl(false);
 
       if (res.success && res.song) {
+        setUrlError(null);
         setAnalysisResult({
           sourceType: 'url',
           sourceUrl: res.sourceUrl || targetUrl,
           song: res.song,
           warnings: res.warnings || []
         });
+        setShowReview(true);
+        setPreviewMode('interactive');
         showToast('✓ Webpage analyzed and chords reconstructed!', 'success');
       } else {
-        showToast(res.error || 'Failed to extract song from this webpage.', 'error');
+        const msg = res.error || 'Failed to extract song from this webpage.';
+        setUrlError(msg);
+        showToast(msg, 'error');
       }
     } catch (err) {
       clearTimeout(t1);
@@ -198,7 +209,9 @@ export default function ImportSong() {
       clearTimeout(t3);
       console.error(err);
       setIsAnalyzingUrl(false);
-      showToast(err.message || 'An error occurred during URL import.', 'error');
+      const msg = err.message || 'An error occurred during URL import.';
+      setUrlError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -310,82 +323,37 @@ export default function ImportSong() {
     setAnalysisResult(null);
   };
 
-  // --- Handoff from Internet Import to Smart Paster ---
-  const handlePassToSmartPaster = async (data) => {
-    if (!data?.rawContent) return;
-    setActiveTab('paste');
-    setTextInput(data.rawContent);
-    if (data.title) setTextTitle(data.title);
-    if (data.artist) setTextArtist(data.artist);
-    setSelectedTextPreset(null);
+  // --- Handoff from Tavily Internet Search to existing Import from URL pipeline ---
+  const handleSelectInternetUrl = (candidate) => {
+    if (!candidate?.url) return;
+    setActiveTab('url');
+    setUrlInput(candidate.url);
+    setSelectedUrlPreset(null);
+    setUrlError(null);
     setAnalysisResult(null);
-
-    // Automatically reconstruct with existing Smart Paster
-    setIsAnalyzingText(true);
-    setPasteLoadingStep(1);
-    setPasteLoadingMessage('Reading and preprocessing imported chord sheet...');
-
-    const timer1 = setTimeout(() => {
-      setPasteLoadingStep(2);
-      setPasteLoadingMessage('Scanning chord patterns & separating attached syllables...');
-    }, 500);
-
-    const timer2 = setTimeout(() => {
-      setPasteLoadingStep(3);
-      setPasteLoadingMessage('Chordex AI reconstructing stanzas, chords & alignments...');
-    }, 1300);
-
-    const timer3 = setTimeout(() => {
-      setPasteLoadingStep(4);
-      setPasteLoadingMessage('Formatting musical sections and preparing song sheet...');
-    }, 2200);
-
-    try {
-      const res = await restructureSongTextWithChordexAI(
-        data.rawContent,
-        { title: data.title || '', artist: data.artist || '' },
-        null
-      );
-      clearTimeout(timer1);
-      clearTimeout(timer2);
-      clearTimeout(timer3);
-      setIsAnalyzingText(false);
-
-      if (res.success && res.song) {
-        setAnalysisResult({
-          sourceType: 'paste',
-          sourceUrl: data.sourceUrl || data.sourceName || 'Internet Import',
-          song: res.song,
-          warnings: res.warnings || []
-        });
-        showToast(`✓ Chords from ${data.sourceName || 'Internet'} reconstructed with Chordex AI!`, 'success');
-      } else {
-        showToast(res.error || 'Loaded text into Smart Paster. Click Restructure with Chordex.', 'info');
-      }
-    } catch (err) {
-      console.error(err);
-      clearTimeout(timer1);
-      clearTimeout(timer2);
-      clearTimeout(timer3);
-      setIsAnalyzingText(false);
-      showToast(err.message || 'Loaded text into Smart Paster.', 'info');
-    }
+    showToast(`Selected ${candidate.domain || 'source'} — extracting chords from URL...`, 'info');
+    handleAnalyzeUrl(candidate.url);
   };
 
   // --- Handlers for Image / Vision Import ---
   const handleFile = (file) => {
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      showToast('Please upload a valid image file (PNG, JPG, WEBP).', 'warning');
+    const validation = validateImageFile(file);
+    if (!validation.valid) {
+      showToast(validation.error, 'warning');
       return;
     }
 
     setImageFile(file);
+    setImageError(null);
     setAnalysisResult(null);
     const reader = new FileReader();
     reader.onload = () => {
       setImagePreview(reader.result);
       setSelectedImagePreset(null);
+    };
+    reader.onerror = () => {
+      showToast('Failed to read the selected image file.', 'error');
     };
     reader.readAsDataURL(file);
   };
@@ -401,6 +369,7 @@ export default function ImportSong() {
   const handleRemoveImage = () => {
     setImageFile(null);
     setImagePreview(null);
+    setImageError(null);
     setAnalysisResult(null);
   };
 
@@ -413,6 +382,7 @@ export default function ImportSong() {
     setIsAnalyzingImage(true);
     setImageLoadingStep(1);
     setImageLoadingMessage('Reading & preprocessing chord sheet image...');
+    setImageError(null);
     setAnalysisResult(null);
 
     const timer1 = setTimeout(() => {
@@ -438,6 +408,7 @@ export default function ImportSong() {
       setIsAnalyzingImage(false);
 
       if (res.success && res.song) {
+        setImageError(null);
         setAnalysisResult({
           sourceType: 'image',
           sourceUrl: 'Screenshot Upload',
@@ -447,7 +418,9 @@ export default function ImportSong() {
         });
         showToast('✓ Chordex AI image analysis complete!', 'success');
       } else {
-        showToast(res.error || 'AI analysis failed. Please try a clearer screenshot.', 'error');
+        const msg = res.error || 'AI analysis failed. Please try a clearer screenshot.';
+        setImageError(msg);
+        showToast(msg, 'error');
       }
     } catch (err) {
       console.error(err);
@@ -455,19 +428,23 @@ export default function ImportSong() {
       clearTimeout(timer2);
       clearTimeout(timer3);
       setIsAnalyzingImage(false);
-      showToast(err.message || 'An error occurred during AI analysis.', 'error');
+      const msg = err.message || 'An error occurred during AI analysis.';
+      setImageError(msg);
+      showToast(msg, 'error');
     }
   };
 
   // --- Common Handlers ---
   const handleImportToEditor = () => {
     if (!analysisResult?.song) return;
-    navigate('/add-song', { state: { prefilledSong: analysisResult.song } });
+    const { capo: _dropCapo, sourceUrl: _dropUrl, ...schemaSafeSong } = analysisResult.song;
+    navigate('/add-song', { state: { prefilledSong: schemaSafeSong } });
   };
 
   const handleReset = () => {
     setAnalysisResult(null);
     setUrlInput('');
+    setUrlError(null);
     setSelectedUrlPreset(null);
     setTextInput('');
     setTextTitle('');
@@ -475,6 +452,7 @@ export default function ImportSong() {
     setSelectedTextPreset(null);
     setImageFile(null);
     setImagePreview(null);
+    setImageError(null);
     setSelectedImagePreset(null);
   };
 
@@ -501,15 +479,15 @@ export default function ImportSong() {
           {activeTab === 'url'
             ? 'Import from Webpage URL'
             : activeTab === 'paste'
-            ? 'Smart Paste & Chord Restructuring'
-            : 'Chordex AI Vision Import'}
+              ? 'Smart Paste & Chord Restructuring'
+              : 'Chordex AI Vision Import'}
         </h1>
         <p className="import-subtitle">
           {activeTab === 'url'
             ? 'Paste any webpage containing song lyrics and chords. Chordician will safely extract the music, align chord positions, and prepare it for your editor.'
             : activeTab === 'paste'
-            ? 'Paste messy chord-and-lyrics text from WhatsApp, websites, PDFs, or notes. Chordex AI will intelligently separate attached chords, align them above lyrics, and format sections.'
-            : 'Import chords & lyrics from screenshot photos using Google Gemini Vision. Chords are visually positioned above their corresponding lyric lines.'}
+              ? 'Paste messy chord-and-lyrics text from WhatsApp, websites, PDFs, or notes. Chordex AI will intelligently separate attached chords, align them above lyrics, and format sections.'
+              : 'Import chords & lyrics from screenshot photos using Google Gemini Vision. Chords are visually positioned above their corresponding lyric lines.'}
         </p>
       </div>
 
@@ -658,6 +636,52 @@ export default function ImportSong() {
             </div>
           </div>
 
+          {/* URL Extraction Error Banner with Tavily Re-Pick Action */}
+          {urlError && !isAnalyzingUrl && (
+            <div
+              style={{
+                padding: '14px 16px',
+                backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                borderRadius: 'var(--radius-md)',
+                marginBottom: '18px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', color: '#ef4444' }}>
+                <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div style={{ minWidth: 0 }}>
+                  <strong style={{ fontSize: '0.92rem' }}>Could not extract chord chart from this URL</strong>
+                  <p style={{ margin: '3px 0 0', fontSize: '0.84rem', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                    {urlError}
+                  </p>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', paddingLeft: '28px' }}>
+                {internetSearchResults.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => setIsInternetModalOpen(true)}
+                  >
+                    <Globe size={14} />
+                    <span>Choose Another Search Result</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setActiveTab('paste')}
+                >
+                  <ClipboardPaste size={14} />
+                  <span>Paste Manually in Smart Paste</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Active URL Loading Status Card with Musical Scan */}
           {isAnalyzingUrl && (
             <MusicalScanLoader
@@ -665,9 +689,9 @@ export default function ImportSong() {
               currentStep={urlLoadingStep}
               message={
                 urlLoadingStep === 1 ? 'Connecting & Fetching Webpage...' :
-                urlLoadingStep === 2 ? 'Scanning & Extracting Lyric & Chord Blocks...' :
-                urlLoadingStep === 3 ? 'Restructuring Chord Alignment with Chordex AI...' :
-                'Synthesizing Song Structure & Key...'
+                  urlLoadingStep === 2 ? 'Scanning & Extracting Lyric & Chord Blocks...' :
+                    urlLoadingStep === 3 ? 'Restructuring Chord Alignment with Chordex AI...' :
+                      'Synthesizing Song Structure & Key...'
               }
               targetInfo={urlInput || 'Selected sample chord sheet'}
             />
@@ -869,7 +893,7 @@ export default function ImportSong() {
               <input
                 id="image-upload-input"
                 type="file"
-                accept="image/*"
+                accept="image/png,image/jpeg,image/webp"
                 style={{ display: 'none' }}
                 onChange={(e) => handleFile(e.target.files[0])}
               />
@@ -919,6 +943,7 @@ export default function ImportSong() {
                       setSelectedImagePreset(preset.id);
                       setImagePreview(null);
                       setImageFile(null);
+                      setImageError(null);
                       setAnalysisResult(null);
                     }}
                     className={`import-preset-card ${isSelected ? 'selected' : ''}`}
@@ -970,6 +995,16 @@ export default function ImportSong() {
               targetInfo={imageFile ? imageFile.name : selectedImagePreset ? 'Sample Chord Sheet Image' : 'Uploaded Image'}
             />
           )}
+
+          {/* Inline Image Analysis Error Banner */}
+          {!isAnalyzingImage && imageError && (
+            <div className="import-warning-banner" role="alert" style={{ marginTop: '14px' }}>
+              <AlertTriangle size={18} className="text-warning flex-shrink-0" />
+              <div style={{ flex: 1 }}>
+                <strong>Image Analysis Error:</strong> {imageError}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1000,6 +1035,33 @@ export default function ImportSong() {
                     )}
                   </span>
                   <KeyBadge songKey={analysisResult.song.originalKey || 'C'} />
+                  <select
+                    aria-label="Edit song key"
+                    value={ALL_KEYS.includes(analysisResult.song.originalKey) ? analysisResult.song.originalKey : 'C'}
+                    onChange={(e) => {
+                      const nextKey = e.target.value;
+                      setAnalysisResult((prev) =>
+                        prev ? { ...prev, song: { ...prev.song, originalKey: nextKey } } : prev
+                      );
+                    }}
+                    className="form-select"
+                    style={{
+                      width: 'auto',
+                      minWidth: '72px',
+                      padding: '2px 8px',
+                      fontSize: '0.78rem',
+                      height: '26px'
+                    }}
+                  >
+                    {ALL_KEYS.map((k) => (
+                      <option key={k} value={k}>Key: {k}</option>
+                    ))}
+                  </select>
+                  {analysisResult.song.capo && (
+                    <span className="badge badge-category">
+                      Capo {analysisResult.song.capo}
+                    </span>
+                  )}
                   {analysisResult.song.style?.name && (
                     <span className="badge badge-style">
                       <Sliders size={11} />
@@ -1013,11 +1075,18 @@ export default function ImportSong() {
                 <p className="import-preview-artist">
                   {analysisResult.song.artist || 'Unknown Artist'}
                   {analysisResult.sourceUrl && analysisResult.sourceType === 'url' && (
-                    <span className="import-preview-url-tag">
-                      • {(() => {
+                    <a
+                      href={analysisResult.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="import-preview-url-tag"
+                      style={{ marginLeft: '6px', color: 'var(--color-primary)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                    >
+                      <span>• {(() => {
                         try { return new URL(analysisResult.sourceUrl).hostname; } catch { return analysisResult.sourceUrl; }
-                      })()}
-                    </span>
+                      })()}</span>
+                      <ExternalLink size={11} />
+                    </a>
                   )}
                 </p>
               </div>
@@ -1154,7 +1223,11 @@ export default function ImportSong() {
       <ImportInternetModal
         isOpen={isInternetModalOpen}
         onClose={() => setIsInternetModalOpen(false)}
-        onPassToSmartPaster={handlePassToSmartPaster}
+        onSelectUrlResult={handleSelectInternetUrl}
+        searchQuery={internetSearchQuery}
+        onSearchQueryChange={setInternetSearchQuery}
+        searchResults={internetSearchResults}
+        onSearchResultsChange={setInternetSearchResults}
       />
     </div>
   );

@@ -110,6 +110,15 @@ export async function importSongFromUrl(urlString) {
         warnings: result.warnings || []
       };
     }
+
+    // Return definitive server content/access/validation errors cleanly without masking them
+    if ([400, 401, 403, 404, 422, 429, 504].includes(response.status)) {
+      return {
+        success: false,
+        error: result?.error || `Unable to extract chord chart from this URL (HTTP ${response.status}).`,
+        code: result?.code || 'EXTRACT_FAILED'
+      };
+    }
   } catch (err) {
     console.warn('[URL Import] Backend API attempt unreachable or timed out, activating client-side engine fallback:', err);
   }

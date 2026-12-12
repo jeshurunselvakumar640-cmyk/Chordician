@@ -5,8 +5,8 @@ export default function TermsOfService() {
     <div
       style={{
         minHeight: "100vh",
-        background: "#0b0f19",
-        color: "#e5e7eb",
+        background: "var(--bg-app)",
+        color: "var(--text-main)",
         padding: "40px 20px",
         fontFamily:
           '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
@@ -22,7 +22,7 @@ export default function TermsOfService() {
         <a
           href="/"
           style={{
-            color: "#93c5fd",
+            color: "var(--color-primary)",
             textDecoration: "none",
           }}
         >
@@ -172,11 +172,11 @@ export default function TermsOfService() {
           style={{
             margin: "40px 0",
             border: 0,
-            borderTop: "1px solid #374151",
+            borderTop: "1px solid var(--border-subtle)",
           }}
         />
 
-        <p style={{ fontSize: "14px", color: "#9ca3af" }}>
+        <p style={{ fontSize: "14px", color: "var(--text-muted)" }}>
           © 2026 Chordician. All rights reserved.
         </p>
       </main>

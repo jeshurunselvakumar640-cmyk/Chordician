@@ -349,6 +349,7 @@ export function setupForegroundNotificationListener(onNotificationReceived) {
           const data = change.doc.data() || {};
           const songId = change.doc.id;
           const title = data.title || 'New Song';
+          const uploaderName = data.createdByName || data.createdBy || '';
           const notifTitle = title;
           const notifBody = `Hey Musician! new song ${title} is added`;
           const url = `/songs/${songId}`;

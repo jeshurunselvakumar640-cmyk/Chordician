@@ -1,17 +1,24 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Trash2,
   ChevronUp,
   ChevronDown,
   Sparkles,
   Plus,
+  Minus,
   X,
   Split,
-  Layers
+  Layers,
+  Sliders
 } from 'lucide-react';
 import { ROW_TYPES } from '../../utils/musicConstants.js';
 import ChordHelper from './ChordHelper';
 import { handleLeadInputChange } from '../../utils/leadNoteHelper.js';
+import {
+  findChordsInLine,
+  transposeChordAtIndex,
+  transposeLeadLine
+} from '../../services/transposer.js';
 
 export default function SongRowEditor({
   row,
@@ -32,6 +39,30 @@ export default function SongRowEditor({
   const [showHelper, setShowHelper] = useState(false);
   const [showInsertMenu, setShowInsertMenu] = useState(false);
   const isPastingRef = React.useRef(false);
+
+  // Parse all chords present in this row if it's a chords row
+  const chordsInLine = useMemo(() => {
+    if (!row || row.type !== 'chords') return [];
+    return findChordsInLine(row.content || '');
+  }, [row?.type, row?.content]);
+
+  // Transpose a single chord in this line without affecting any other chords
+  const handleTransposeSingleChord = (chordIdx, semitoneDelta) => {
+    const updated = transposeChordAtIndex(row.content || '', chordIdx, semitoneDelta, selectedKey || 'sharp');
+    onChange({
+      ...row,
+      content: updated
+    });
+  };
+
+  // Transpose this specific lead line independently without affecting any other lines
+  const handleTransposeLead = (semitoneDelta) => {
+    const updated = transposeLeadLine(row.content || '', semitoneDelta, selectedKey || 'sharp');
+    onChange({
+      ...row,
+      content: updated
+    });
+  };
 
   const handleTypeChange = (e) => {
     onChange({
@@ -139,6 +170,46 @@ export default function SongRowEditor({
               <span className="hide-extra-small">Quick Chips</span>
             </button>
           )}
+
+          {row?.type === 'lead' && (
+            <div className="editor-row-lead-transposer" style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary editor-transposer-btn"
+                onClick={() => handleTransposeLead(-1)}
+                title="Transpose this lead line down 1 semitone"
+                aria-label="Transpose lead line down 1 semitone"
+                style={{ padding: '3px 7px', minWidth: '26px', height: '28px', lineHeight: 1 }}
+              >
+                <Minus size={13} />
+              </button>
+              <span
+                style={{
+                  fontSize: '0.75rem',
+                  fontWeight: 700,
+                  color: 'var(--color-primary)',
+                  padding: '2px 6px',
+                  background: 'rgba(99, 102, 241, 0.1)',
+                  borderRadius: 'var(--radius-sm, 4px)',
+                  letterSpacing: '0.02em',
+                  userSelect: 'none'
+                }}
+                title="Independent Line-wise Lead Transposer"
+              >
+                Lead
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary editor-transposer-btn"
+                onClick={() => handleTransposeLead(1)}
+                title="Transpose this lead line up 1 semitone"
+                aria-label="Transpose lead line up 1 semitone"
+                style={{ padding: '3px 7px', minWidth: '26px', height: '28px', lineHeight: 1 }}
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="editor-row-actions">
@@ -207,6 +278,104 @@ export default function SongRowEditor({
         spellCheck={row.type === 'lead' ? false : undefined}
         autoComplete={row.type === 'lead' ? 'off' : undefined}
       />
+
+      {/* Individual Chord Transposer Bar (Only visible when chords are present) */}
+      {row?.type === 'chords' && chordsInLine.length > 0 && (
+        <div
+          className="editor-chord-transposer-bar"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '6px',
+            marginTop: '6px',
+            padding: '4px 8px',
+            background: 'var(--bg-card, rgba(255, 255, 255, 0.03))',
+            border: '1px solid var(--border-subtle, rgba(255, 255, 255, 0.08))',
+            borderRadius: 'var(--radius-sm, 6px)'
+          }}
+        >
+          <span
+            style={{
+              fontSize: '0.73rem',
+              fontWeight: 700,
+              color: 'var(--chord-text, var(--color-primary))',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              marginRight: '2px',
+              userSelect: 'none'
+            }}
+          >
+            <Sliders size={12} />
+            Chords:
+          </span>
+          {chordsInLine.map((c, chordIdx) => (
+            <div
+              key={`${c.startIndex}_${c.chord}_${chordIdx}`}
+              className="editor-chord-chip"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                background: 'var(--bg-card-hover, rgba(99, 102, 241, 0.08))',
+                border: '1px solid var(--border-medium, rgba(99, 102, 241, 0.25))',
+                borderRadius: '14px',
+                padding: '2px 4px',
+                gap: '2px'
+              }}
+            >
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => handleTransposeSingleChord(chordIdx, -1)}
+                title={`Transpose ${c.chord} down 1 semitone`}
+                aria-label={`Transpose ${c.chord} down 1 semitone`}
+                style={{
+                  padding: '1px 5px',
+                  fontSize: '0.8rem',
+                  lineHeight: 1,
+                  borderRadius: '10px',
+                  minWidth: '18px',
+                  height: '20px',
+                  color: 'var(--text-secondary)'
+                }}
+              >
+                −
+              </button>
+              <span
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  color: 'var(--chord-text, var(--color-primary))',
+                  padding: '0 3px',
+                  userSelect: 'none'
+                }}
+              >
+                {c.chord}
+              </span>
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => handleTransposeSingleChord(chordIdx, 1)}
+                title={`Transpose ${c.chord} up 1 semitone`}
+                aria-label={`Transpose ${c.chord} up 1 semitone`}
+                style={{
+                  padding: '1px 5px',
+                  fontSize: '0.8rem',
+                  lineHeight: 1,
+                  borderRadius: '10px',
+                  minWidth: '18px',
+                  height: '20px',
+                  color: 'var(--text-secondary)'
+                }}
+              >
+                +
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {showHelper && canUseHelper && (
         <ChordHelper rowType={row.type} onInsert={handleInsertSnippet} selectedKey={selectedKey} />

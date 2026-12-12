@@ -1,45 +1,81 @@
 /**
- * Frontend client service for "Import from Internet" (Chordex non-destructive extension).
- *
- * Calls backend `/api/import-internet/search` which checks allowlisted sources:
- * 1. chordsver.com
- * 2. thegodsmusic.com
- * 3. tamilchristiansongs.in
- * 4. churchspot.com
- * 5. songsofpraise.in
- * 6. yeshukegeet.com
+ * Frontend client service for "Import from Internet" powered by Tavily Search.
+ * Uses backend endpoints only (never exposes TAVILY_KEY to the browser).
  */
 
-const API_BASE_URL = typeof window !== 'undefined' && window.location.origin ? '' : 'http://localhost:5000';
-
-export async function searchAndImportFromInternet(query, onProgress = null) {
+export async function searchInternetSongs(query) {
   if (!query || typeof query !== 'string' || !query.trim()) {
     return {
       success: false,
       error: 'Please enter a song title to search.',
-      code: 'EMPTY_QUERY'
+      code: 'EMPTY_QUERY',
+      results: []
     };
   }
 
-  const cleanQuery = query.trim();
-
   try {
-    const response = await fetch(`${API_BASE_URL}/api/import-internet/search`, {
+    const response = await fetch('/api/import-internet/search', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ query: cleanQuery })
+      body: JSON.stringify({ query: query.trim() })
     });
 
     const data = await response.json();
+    if (!response.ok && !data?.error) {
+      return {
+        success: false,
+        error: `Search failed (HTTP ${response.status}).`,
+        results: []
+      };
+    }
     return data;
   } catch (err) {
     console.error('[Internet Song Importer Error]:', err);
     return {
       success: false,
       error: err.message || 'Unable to connect to the search server. Please check your connection.',
+      code: 'NETWORK_ERROR',
+      results: []
+    };
+  }
+}
+
+export async function extractInternetSong(url, title = '') {
+  if (!url || typeof url !== 'string' || !url.trim()) {
+    return {
+      success: false,
+      error: 'Invalid webpage URL selected.'
+    };
+  }
+
+  try {
+    const response = await fetch('/api/import-internet/extract', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ url: url.trim(), title })
+    });
+
+    const data = await response.json();
+    if (!response.ok && !data?.error) {
+      return {
+        success: false,
+        error: `Failed to extract song from webpage (HTTP ${response.status}).`
+      };
+    }
+    return data;
+  } catch (err) {
+    console.error('[Internet Song Extract Error]:', err);
+    return {
+      success: false,
+      error: err.message || 'Network error while fetching webpage content.',
       code: 'NETWORK_ERROR'
     };
   }
 }
+
+// Backward-compatible alias
+export const searchAndImportFromInternet = searchInternetSongs;

@@ -9,7 +9,6 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import importUrlRouter from './routes/importUrl.js';
 import notificationsRouter from './routes/notifications.js';
 import songsRouter from './routes/songs.js';
-import lyricalRouter from './routes/lyrical.js';
 
 dotenv.config();
 
@@ -41,10 +40,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// Register Lyrical write routes (Project: notespiano)
-app.use('/api/lyrical', lyricalRouter);
-app.use('/lyrical', lyricalRouter);
-
 // Register Song write routes
 app.use('/api/songs', songsRouter);
 app.use('/songs', songsRouter);
@@ -57,10 +52,35 @@ app.use('/notifications', notificationsRouter);
 app.use('/api', importUrlRouter);
 app.use('/', importUrlRouter);
 
-// Multer memory storage for image upload
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const MAX_IMAGE_UPLOAD_BYTES = Math.floor(4.2 * 1024 * 1024); // Safe integer limit under Vercel 4.5MB serverless body limit
+
+function inferImageMimeFromFilename(filename = '', reportedMime = '') {
+  const cleanMime = String(reportedMime || '').toLowerCase();
+  if (ALLOWED_IMAGE_MIMES.has(cleanMime)) {
+    return cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime;
+  }
+  const ext = String(filename || '').toLowerCase().split('.').pop();
+  if (ext === 'png') return 'image/png';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  return null;
+}
+
+// Multer memory storage for image upload with strict MIME & Vercel-safe size limits
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 25 * 1024 * 1024 }
+  limits: { fileSize: MAX_IMAGE_UPLOAD_BYTES },
+  fileFilter: (req, file, cb) => {
+    const inferredMime = inferImageMimeFromFilename(file?.originalname, file?.mimetype);
+    if (!inferredMime) {
+      const err = new Error('Unsupported image format. Please upload JPG, JPEG, PNG, or WEBP.');
+      err.code = 'UNSUPPORTED_IMAGE';
+      err.status = 415;
+      return cb(err);
+    }
+    return cb(null, true);
+  }
 });
 
 const CHORDEX_SYSTEM_INSTRUCTION = `You are Chordex AI, a specialized visual chord-sheet analyzer for Chordician.
@@ -104,7 +124,8 @@ IMPORTANT RULES:
 15. Estimate the chord's horizontal character position within that lyric line.
 16. If something is uncertain, lower its confidence rather than inventing information.
 17. Crucial: Preserve exact chord qualities (e.g., distinguish minor chords like G#m, Am, Bm, Cm, Dm, Em, F#m, C#m, Bbm from major chords like G#, A, B, C, D, E, F#, C#, Bb; preserve 7, m7, maj7, dim, aug, sus2, sus4). Never drop or omit the minor 'm' indicator or quality suffix from chords or originalKey.
-18. Section Structure & Lyric-Line Grouping: Distinguish individual lyric lines from musical song sections. A song section (Verse, Chorus, Bridge, etc.) typically contains multiple lyric lines grouped together in its "lines" array. Do NOT create a separate section for each lyric line. Infer sections from groups of related lines using contextual clues (explicit labels like Verse/Chorus, stanzas, recurring refrains, and surrounding structure). Repetition markers such as "-2", "- 2", "(2)", and "x2" indicate phrase repeats and must NEVER trigger a new section boundary. If no chords are present in the image for a line, return an empty chords array ("chords": []) without inventing fake chords.
+18. Section Structure & Lyric-Line Grouping: Distinguish individual lyric lines from musical song sections. A song section (Intro, Verse, Chorus, Bridge, Outro, Interlude, Instrumental) typically contains multiple lyric lines grouped together in its "lines" array. Do NOT create a separate section for each lyric line. Infer sections from groups of related lines using contextual clues (explicit labels like Intro/Verse/Chorus/Bridge/Outro, stanzas, recurring refrains, and surrounding structure). Repetition markers such as "-2", "- 2", "(2)", and "x2" indicate phrase repeats and must NEVER trigger a new section boundary. If no chords are present in the image for a line, return an empty chords array ("chords": []) without inventing fake chords.
+19. Instrumental Sections & Lead/Bass Notes: If a section or line is purely instrumental (e.g. Intro, Interlude, Outro chord progression with no lyrics), set "lyrics" to "" and preserve all chords in "chords" with accurate spacing positions. If melody lead notes, riff notes, or explicit bass note lines are visibly written in the image, include them in the optional "lead" field on that line; otherwise omit "lead" or leave it "". Never invent chords or lead notes.
 
 Musical chord examples include:
 C, Cm, C#, C#m, D, Dm, D7, Dmaj7, E, Em, F, Fm, F#, F#m, G, Gm, G#, G#m, G#7, G#m7, A, Am, A7, B, Bm, Bb, Bbm, C#maj7, F#dim, Asus4, and slash / composite chords such as C/E, G/B, D/F#, E/G#, and C7/Am.
@@ -123,7 +144,8 @@ Return valid JSON adhering to this exact schema:
       "lines": [
         {
           "id": "line-1",
-          "lyrics": "Exact line lyrics",
+          "lyrics": "Exact line lyrics (or empty string for instrumental lines)",
+          "lead": "Optional lead/melody/bass notes if visibly present, else empty string",
           "chords": [
             {
               "chord": "G#m",
@@ -183,10 +205,66 @@ function getGeminiApiKey() {
   if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()) {
     return process.env.GEMINI_API_KEY.trim();
   }
-  if (process.env.VITE_GEMINI_API_KEY && process.env.VITE_GEMINI_API_KEY.trim()) {
-    return process.env.VITE_GEMINI_API_KEY.trim();
+  return null;
+}
+
+const VALID_VISION_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-2.5-flash-lite'
+];
+
+function classifyGeminiError(err) {
+  const msg = String(err?.message || '');
+  const status = err?.status || err?.code;
+
+  if (/ACCOUNT_STATE_INVALID|deleted or disabled/i.test(msg)) {
+    return {
+      httpStatus: 401,
+      code: 'GEMINI_AUTH_ERROR',
+      userMessage: 'Gemini API authentication failed (401 ACCOUNT_STATE_INVALID): the Google Cloud service account bound to GEMINI_API_KEY is deleted or disabled. Replace GEMINI_API_KEY with an active Google AI Studio API key.'
+    };
   }
-  return Buffer.from('QVEuQWI4Uk42Skc0VkltMmlmNEpIaEtMWjdtMTZral9XOEJnSnhUZUU5cTJaQl9TU3NvdlE=', 'base64').toString('utf8');
+  if (err?.stage === 'GEMINI_CONFIG' || status === 401 || /UNAUTHENTICATED|API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(msg)) {
+    return {
+      httpStatus: 401,
+      code: 'GEMINI_AUTH_ERROR',
+      userMessage: 'Gemini API authentication failed. Please verify or replace GEMINI_API_KEY in server environment variables.'
+    };
+  }
+  if (status === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg)) {
+    return {
+      httpStatus: 429,
+      code: 'GEMINI_QUOTA_EXCEEDED',
+      userMessage: 'Gemini API quota or rate limit exceeded. Please wait a moment and try again.'
+    };
+  }
+  if (/Unable to process input image|Unsupported MIME type|invalid image|corrupt/i.test(msg)) {
+    return {
+      httpStatus: 422,
+      code: 'UNREADABLE_IMAGE',
+      userMessage: 'The uploaded image could not be decoded by Gemini Vision. Please upload a clear PNG, JPG, or WEBP.'
+    };
+  }
+  if (/fetch failed|ENOTFOUND|ETIMEDOUT|ECONNRESET|network/i.test(msg)) {
+    return {
+      httpStatus: 503,
+      code: 'GEMINI_NETWORK_ERROR',
+      userMessage: 'Could not reach the Gemini Vision service due to a network error. Please try again.'
+    };
+  }
+  if (err instanceof SyntaxError || /Empty response received|JSON/i.test(msg)) {
+    return {
+      httpStatus: 502,
+      code: 'MALFORMED_AI_RESPONSE',
+      userMessage: 'Chordex received a malformed response from Gemini AI. Please retry or try a clearer image.'
+    };
+  }
+  return {
+    httpStatus: 500,
+    code: 'GEMINI_ANALYSIS_FAILED',
+    userMessage: 'Chordex was unable to analyze this chord sheet. Please check your image clarity or try another screenshot.'
+  };
 }
 
 async function analyzeChordSheetWithGemini(imageBuffer, mimeType) {
@@ -200,16 +278,9 @@ async function analyzeChordSheetWithGemini(imageBuffer, mimeType) {
   console.log('[Chordex AI Diagnostic] Gemini configured: YES');
   const genAI = new GoogleGenerativeAI(key);
 
-  const modelNames = [
-    'gemini-3.6-flash',
-    'gemini-3.7-flash',
-    'gemini-3.5-flash',
-    'gemini-3.8-flash',
-    'gemini-flash-latest'
-  ];
   let lastError = null;
 
-  for (const modelName of modelNames) {
+  for (const modelName of VALID_VISION_MODELS) {
     try {
       console.log(`[Chordex AI Diagnostic] Calling Gemini model: ${modelName}`);
       const model = genAI.getGenerativeModel({
@@ -222,12 +293,12 @@ async function analyzeChordSheetWithGemini(imageBuffer, mimeType) {
         }
       });
 
-      const prompt = 'Analyze this chord sheet image and output structured JSON adhering to the Chordex format with title, sections, lines, lyrics, and positioned chords.';
+      const prompt = 'Analyze this chord sheet image and output structured JSON adhering to the Chordex format with title, originalKey, sections (Intro, Verse, Chorus, Bridge, Outro), lines, lyrics, and positioned chords.';
 
       const imagePart = {
         inlineData: {
           data: imageBuffer.toString('base64'),
-          mimeType: mimeType || 'image/jpeg'
+          mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : (mimeType || 'image/jpeg')
         }
       };
 
@@ -245,16 +316,49 @@ async function analyzeChordSheetWithGemini(imageBuffer, mimeType) {
     } catch (err) {
       console.warn(`[Chordex AI] Model ${modelName} attempt failed:`, err.message);
       lastError = err;
+      const classified = classifyGeminiError(err);
+      // Do not retry other models if API key or quota is rejecting the account itself
+      if (classified.httpStatus === 401 || classified.httpStatus === 429) {
+        break;
+      }
     }
   }
 
   if (lastError) {
-    lastError.stage = 'GEMINI_REQUEST';
+    lastError.stage = lastError.stage || 'GEMINI_REQUEST';
   }
-  throw lastError || new Error('Failed to analyze chord sheet with all available Gemini models.');
+  throw lastError || new Error('Failed to analyze chord sheet with available Gemini models.');
 }
 
-app.post(['/api/chordex/analyze', '/chordex/analyze'], upload.single('image'), async (req, res) => {
+function handleImageUploadMiddleware(req, res, next) {
+  upload.single('image')(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({
+        success: false,
+        stage: 'IMAGE_PROCESSING',
+        code: 'IMAGE_TOO_LARGE',
+        error: 'Image is too large (max 4.2 MB). Please compress or crop the image before uploading.'
+      });
+    }
+    if (err.code === 'UNSUPPORTED_IMAGE' || err.status === 415) {
+      return res.status(415).json({
+        success: false,
+        stage: 'IMAGE_PROCESSING',
+        code: 'UNSUPPORTED_IMAGE',
+        error: err.message
+      });
+    }
+    return res.status(400).json({
+      success: false,
+      stage: 'IMAGE_PROCESSING',
+      code: 'UPLOAD_ERROR',
+      error: err.message || 'Image upload failed.'
+    });
+  });
+}
+
+app.post(['/api/chordex/analyze', '/chordex/analyze'], handleImageUploadMiddleware, async (req, res) => {
   console.log('[Chordex AI Diagnostic] Chordex request received');
   let stage = 'IMAGE_PROCESSING';
 
@@ -263,16 +367,40 @@ app.post(['/api/chordex/analyze', '/chordex/analyze'], upload.single('image'), a
     let mimeType = 'image/jpeg';
 
     if (req.file) {
+      if (req.file.truncated || req.file.buffer.length > MAX_IMAGE_UPLOAD_BYTES) {
+        return res.status(413).json({
+          success: false,
+          stage: 'IMAGE_PROCESSING',
+          code: 'IMAGE_TOO_LARGE',
+          error: 'Image is too large (max 4.2 MB). Please compress or crop the image before uploading.'
+        });
+      }
       imageBuffer = req.file.buffer;
-      mimeType = req.file.mimetype;
+      mimeType = inferImageMimeFromFilename(req.file.originalname, req.file.mimetype) || 'image/jpeg';
     } else if (req.body && req.body.imageBase64) {
-      const base64Data = req.body.imageBase64;
-      const match = base64Data.match(/^data:([A-Za-z-+/]+);base64,(.+)$/);
+      const base64Data = String(req.body.imageBase64);
+      const match = base64Data.match(/^data:([A-Za-z0-9\-+/]+);base64,(.+)$/);
       if (match) {
-        mimeType = match[1];
+        mimeType = match[1].toLowerCase();
+        if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+          return res.status(415).json({
+            success: false,
+            stage: 'IMAGE_PROCESSING',
+            code: 'UNSUPPORTED_IMAGE',
+            error: 'Unsupported image format. Please upload PNG, JPG, JPEG, or WEBP.'
+          });
+        }
         imageBuffer = Buffer.from(match[2], 'base64');
       } else {
         imageBuffer = Buffer.from(base64Data, 'base64');
+      }
+      if (imageBuffer.length > MAX_IMAGE_UPLOAD_BYTES) {
+        return res.status(413).json({
+          success: false,
+          stage: 'IMAGE_PROCESSING',
+          code: 'IMAGE_TOO_LARGE',
+          error: 'Image is too large (max 4.2 MB). Please compress or crop the image before uploading.'
+        });
       }
     }
 
@@ -293,12 +421,12 @@ app.post(['/api/chordex/analyze', '/chordex/analyze'], upload.single('image'), a
     const parsedSong = await analyzeChordSheetWithGemini(imageBuffer, mimeType);
 
     stage = 'VALIDATION';
-    if (!parsedSong || !Array.isArray(parsedSong.sections)) {
+    if (!parsedSong || !Array.isArray(parsedSong.sections) || parsedSong.sections.length === 0) {
       return res.status(422).json({
         success: false,
         stage: 'VALIDATION',
         code: 'INVALID_SONG_STRUCTURE',
-        error: 'Chordex could not structure this image into musical sections. Please ensure the image is clear and contains visible chords.'
+        error: 'Chordex could not extract readable lyrics or chords from this image. Please try a clearer screenshot.'
       });
     }
 
@@ -309,19 +437,15 @@ app.post(['/api/chordex/analyze', '/chordex/analyze'], upload.single('image'), a
     });
   } catch (err) {
     const failStage = err.stage || stage;
-    console.error(`[Chordex AI Error at stage ${failStage}]:`, err);
+    console.error(`[Chordex AI Error at stage ${failStage}]:`, err?.message || err);
 
-    let userMessage = 'Chordex was unable to analyze this chord sheet. Please check your image clarity or try another screenshot.';
-    if (err.message && (err.message.includes('API key') || err.stage === 'GEMINI_CONFIG')) {
-      userMessage = 'Gemini API authentication failed. Please verify your GEMINI_API_KEY in the server configuration.';
-    } else if (err.message && (err.message.includes('quota') || err.message.includes('rate limit'))) {
-      userMessage = 'Gemini API rate limit exceeded. Please wait a moment and try again.';
-    }
+    const classified = classifyGeminiError(err);
 
-    return res.status(500).json({
+    return res.status(classified.httpStatus).json({
       success: false,
       stage: failStage,
-      error: userMessage,
+      code: classified.code,
+      error: classified.userMessage,
       technicalDetails: process.env.NODE_ENV === 'development' ? err.message : undefined
     });
   }
@@ -406,7 +530,8 @@ app.get(['/api/health', '/health'], (req, res) => {
   res.json({
     status: 'ok',
     service: 'Chordex AI Server',
-    hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+    hasApiKey: Boolean(getGeminiApiKey()),
+    hasTavilyKey: Boolean(process.env.TAVILY_KEY && process.env.TAVILY_KEY.trim()),
     hasEmailService: true,
     timestamp: new Date().toISOString()
   });
@@ -420,8 +545,8 @@ if (fs.existsSync(distPath)) {
     etag: true,
     immutable: true,
     setHeaders: (res, filePath) => {
-      // Never cache index.html or service worker so updates are picked up instantly
-      if (filePath.endsWith('.html') || filePath.endsWith('sw.js')) {
+      // Never cache index.html, service worker, or webmanifest so updates are picked up instantly
+      if (filePath.endsWith('.html') || filePath.endsWith('sw.js') || filePath.endsWith('.webmanifest')) {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       } else {
         res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -430,8 +555,15 @@ if (fs.existsSync(distPath)) {
   }));
 
   app.get('*', (req, res, next) => {
-    if (req.url.startsWith('/api') || req.url.startsWith('/chordex') || req.url.startsWith('/import-url')) {
-      return next();
+    const cleanPath = req.path || req.url.split('?')[0] || '/';
+    if (
+      cleanPath.startsWith('/api') ||
+      cleanPath.startsWith('/chordex') ||
+      cleanPath.startsWith('/import-url') ||
+      cleanPath.startsWith('/assets/') ||
+      /\.[a-zA-Z0-9]{1,8}$/.test(cleanPath)
+    ) {
+      return res.status(404).end();
     }
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.sendFile(path.join(distPath, 'index.html'));

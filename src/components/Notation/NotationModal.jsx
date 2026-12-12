@@ -130,14 +130,14 @@ export default function NotationModal({
       <div
         className="notation-modal-dialog"
         style={{
-          width: '95%',
+          width: 'min(96vw, 1100px)',
           maxWidth: '1100px',
-          height: '92vh',
+          height: 'min(92vh, 92dvh)',
           margin: 'auto',
-          backgroundColor: '#111827',
-          border: '1px solid var(--border-color, rgba(255, 255, 255, 0.15))',
+          backgroundColor: 'var(--bg-card)',
+          border: '1px solid var(--border-medium)',
           borderRadius: 'var(--radius-lg, 12px)',
-          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.75)',
+          boxShadow: 'var(--shadow-xl)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden'
@@ -146,18 +146,18 @@ export default function NotationModal({
       >
         {/* Modal Header */}
         <div style={{
-          padding: '16px 24px',
-          borderBottom: '1px solid var(--border-color, rgba(255, 255, 255, 0.12))',
-          backgroundColor: 'rgba(255, 255, 255, 0.03)',
+          padding: '14px 18px',
+          borderBottom: '1px solid var(--border-subtle)',
+          backgroundColor: 'var(--bg-surface)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           flexWrap: 'wrap',
           gap: '12px'
         }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700, color: '#f3f4f6' }}>
+          <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <h2 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 700, color: 'var(--text-main)', wordBreak: 'break-word' }}>
                 {song.title}
               </h2>
               {songKey && (
@@ -166,7 +166,7 @@ export default function NotationModal({
                 </span>
               )}
             </div>
-            <div style={{ fontSize: '0.82rem', color: '#9ca3af', marginTop: '2px' }}>
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '2px' }}>
               Western Vocal Lead Sheet • Chords, Melody & Lyrics ({noteCount} Lead Notes)
             </div>
           </div>
@@ -185,7 +185,7 @@ export default function NotationModal({
             </button>
 
             {/* Zoom Controls */}
-            <div className="btn-group" style={{ display: 'flex', alignItems: 'center', backgroundColor: 'rgba(255, 255, 255, 0.08)', borderRadius: 'var(--radius-md, 8px)', padding: '2px' }}>
+            <div className="btn-group" style={{ display: 'flex', alignItems: 'center', backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md, 8px)', padding: '2px' }}>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -195,7 +195,7 @@ export default function NotationModal({
               >
                 <ZoomOut size={15} />
               </button>
-              <span style={{ fontSize: '0.8rem', fontWeight: 600, padding: '0 6px', color: '#e5e7eb', minWidth: '42px', textAlign: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 600, padding: '0 6px', color: 'var(--text-main)', minWidth: '42px', textAlign: 'center' }}>
                 {Math.round(zoomLevel * 100)}%
               </span>
               <button
@@ -271,11 +271,11 @@ export default function NotationModal({
             flex: 1,
             overflowY: 'auto',
             overflowX: 'auto',
-            padding: '30px 20px',
+            padding: '24px 16px',
             display: 'flex',
             alignItems: 'flex-start',
             justifyContent: 'center',
-            backgroundColor: '#0b0f19'
+            backgroundColor: 'var(--bg-app)'
           }}
         >
           <div
@@ -283,7 +283,7 @@ export default function NotationModal({
               transform: `scale(${zoomLevel})`,
               transformOrigin: 'top center',
               transition: 'transform 0.15s ease-out',
-              boxShadow: '0 12px 36px rgba(0, 0, 0, 0.6)',
+              boxShadow: 'var(--shadow-lg)',
               borderRadius: 'var(--radius-md, 8px)',
               overflow: 'hidden'
             }}
@@ -293,22 +293,22 @@ export default function NotationModal({
 
         {/* Modal Footer */}
         <div style={{
-          padding: '10px 24px',
-          borderTop: '1px solid var(--border-color, rgba(255, 255, 255, 0.12))',
-          backgroundColor: 'rgba(255, 255, 255, 0.02)',
+          padding: '10px 18px',
+          borderTop: '1px solid var(--border-subtle)',
+          backgroundColor: 'var(--bg-surface)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           flexWrap: 'wrap',
           gap: '8px',
           fontSize: '0.78rem',
-          color: '#9ca3af'
+          color: 'var(--text-muted)'
         }}>
           <div>
-            Press <kbd style={{ padding: '2px 5px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px' }}>+</kbd> / <kbd style={{ padding: '2px 5px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px' }}>-</kbd> to zoom, <kbd style={{ padding: '2px 5px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px' }}>Esc</kbd> to close.
+            Press <kbd style={{ padding: '2px 5px', background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '3px', color: 'var(--text-main)' }}>+</kbd> / <kbd style={{ padding: '2px 5px', background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '3px', color: 'var(--text-main)' }}>-</kbd> to zoom, <kbd style={{ padding: '2px 5px', background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '3px', color: 'var(--text-main)' }}>Esc</kbd> to close.
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span>Lead notation: <code style={{ color: '#818cf8' }}>'</code> = octave higher, <code style={{ color: '#818cf8' }}>2</code> = octave lower (PSR-F51 / PSR-I425)</span>
+            <span>Lead notation: <code style={{ color: 'var(--color-primary)' }}>'</code> = octave higher, <code style={{ color: 'var(--color-primary)' }}>2</code> = octave lower (PSR-F51 / PSR-I425)</span>
           </div>
         </div>
       </div>

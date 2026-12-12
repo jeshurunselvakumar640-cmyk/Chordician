@@ -130,10 +130,10 @@ export default function TransposeBar({
               type="button"
               className={`btn btn-sm song-zoom-level-btn ${zoomLevel !== 100 ? 'btn-primary' : 'btn-secondary'}`}
               onClick={onResetZoom}
-              title={zoomLevel !== 100 ? 'Click to reset zoom to 100% (Hotkey: 0)' : 'Current zoom 100%'}
-              aria-label="Reset zoom to 100%"
+              title={zoomLevel !== 100 ? 'Click to reset text size to 100% (Hotkey: 0)' : 'Current text size: Normal (100%)'}
+              aria-label="Reset text size to 100%"
             >
-              <span>{zoomLevel}%</span>
+              <span>{zoomLevel <= 80 ? `Small (${zoomLevel}%)` : zoomLevel === 100 ? 'Normal (100%)' : `${zoomLevel}%`}</span>
             </button>
 
             <button

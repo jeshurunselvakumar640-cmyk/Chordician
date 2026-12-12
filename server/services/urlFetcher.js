@@ -90,16 +90,22 @@ export async function safeFetchHtml(initialUrl, maxRedirects = MAX_REDIRECTS) {
 
     // 3. Handle non-2xx HTTP responses
     if (!response.ok) {
-      if (response.status === 403 || response.status === 401) {
+      if (response.status === 401) {
         throw {
-          message: 'This website does not allow automated access to its content.',
-          code: 'BLOCKED_URL'
+          message: 'This webpage requires authentication to access its chord chart. Please select another search result.',
+          code: 'AUTH_REQUIRED'
+        };
+      }
+      if (response.status === 403) {
+        throw {
+          message: 'This website blocked automated access (HTTP 403). Please select another search result or paste the chords manually.',
+          code: 'ACCESS_DENIED'
         };
       }
       if (response.status === 404) {
         throw {
-          message: 'The requested song webpage was not found (HTTP 404).',
-          code: 'FETCH_FAILED'
+          message: 'The requested song webpage was not found (HTTP 404). Please select another search result.',
+          code: 'NOT_FOUND'
         };
       }
       throw {

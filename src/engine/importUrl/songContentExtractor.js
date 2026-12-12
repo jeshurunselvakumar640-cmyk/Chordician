@@ -83,13 +83,13 @@ export function isUnrelatedHeaderLine(trimmed) {
     return true;
   }
 
-  // Tuning, Capo, Author: "Tuning: E A D G B E", "Capo: No capo", "Author: perfectpraveen", "Language: Tamil"
-  if (/^(?:Standard Tuning|Tuning|Capo|Key of the song|Tempo|BPM|Language|Author|Contributor|Tabbed by|Arranged by)\s*[:|-]\s*.*$/i.test(trimmed)) {
+  // Tuning, Capo, Author, Key: "Tuning: E A D G B E", "Capo: No capo", "[Capo 2nd fret] [Tempo: 74 BPM]", "[ Key [Bm] ]"
+  if (/^(?:\[?\s*(?:Standard Tuning|Tuning|Capo|Key of the song|Key|Scale|Tempo|BPM|Language|Author|Contributor|Tabbed by|Arranged by)(?:\s*[:|-]|\s+of\s+|\s+\d|\s+\[?[A-G][#b]?))/i.test(trimmed)) {
     return true;
   }
 
-  // Strumming headers: "## Strumming", "There is no strumming pattern."
-  if (/^#{1,3}\s*Strumming\b/i.test(trimmed) || /^There is no strumming pattern\.?$/i.test(trimmed) || /^Strumming Pattern\s*[:|-]/i.test(trimmed)) {
+  // Strumming headers: "## Strumming", "There is no strumming pattern.", "[Strumming Pattern: ...]"
+  if (/^#{1,3}\s*Strumming\b/i.test(trimmed) || /^There is no strumming pattern\.?$/i.test(trimmed) || /^\[?\s*Strumming Pattern\s*[:|-]/i.test(trimmed)) {
     return true;
   }
 

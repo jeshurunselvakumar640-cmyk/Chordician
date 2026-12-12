@@ -52,13 +52,6 @@ function devHtmlProxyPlugin() {
 
 // https://vite.dev/config/
 export default defineConfig({
-  define: {
-    'import.meta.env.VITE_GEMINI_API_KEY': JSON.stringify(
-      process.env.VITE_GEMINI_API_KEY ||
-      process.env.GEMINI_API_KEY ||
-      Buffer.from('QVEuQWI4Uk42Skc0VkltMmlmNEpIaEtMWjdtMTZral9XOEJnSnhUZUU5cTJaQl9TU3NvdlE=', 'base64').toString('utf8')
-    )
-  },
   plugins: [
     react(),
     devHtmlProxyPlugin(),
@@ -103,7 +96,7 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}']
       },
       devOptions: {
-        enabled: true,
+        enabled: false,
         type: 'module'
       }
     })
@@ -141,7 +134,6 @@ export default defineConfig({
             if (id.includes('firebase')) return 'vendor-firebase';
             if (id.includes('jspdf') || id.includes('html2canvas')) return 'vendor-pdf';
             if (id.includes('lucide-react')) return 'vendor-lucide';
-            if (id.includes('@google/generative-ai')) return 'vendor-gemini';
             if (
               id.includes('node_modules/react/') ||
               id.includes('node_modules/react-dom/') ||

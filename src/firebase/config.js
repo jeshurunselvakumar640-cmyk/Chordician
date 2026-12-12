@@ -108,7 +108,7 @@ export function ensureAuthReady() {
           .then((cred) => resolve(cred.user))
           .catch((err) => {
             // If Anonymous Auth is not enabled in Firebase Console, resolve null gracefully
-            if (process.env.NODE_ENV === 'development') {
+            if (import.meta.env?.DEV) {
               console.info('[Firebase Auth] Anonymous sign-in not active or disabled in console:', err.code);
             }
             resolve(null);

@@ -123,8 +123,12 @@ export async function validateUrl(urlString) {
       }
     }
   } catch (err) {
-    // In some serverless/cloud environments, DNS lookup with all:true might be throttled or timeout
-    console.warn(`[URL Validator] DNS check warning for "${hostname}":`, err.message);
+    console.warn(`[URL Validator] DNS check failed for "${hostname}":`, err.message);
+    return {
+      valid: false,
+      error: 'Unable to safely verify the target domain hostname.',
+      code: 'BLOCKED_URL'
+    };
   }
 
   return {

@@ -199,7 +199,7 @@ export default function LeadNotes({
       )}
 
       {isLoading ? (
-        <div className="songs-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '16px' }}>
+        <div className="songs-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))', gap: '16px' }}>
           {[1, 2, 3, 4].map((i) => (
             <SongCardSkeleton key={i} />
           ))}
@@ -248,7 +248,7 @@ export default function LeadNotes({
                 />
               </div>
             ) : viewMode === 'grid' ? (
-              <div className="songs-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '16px' }}>
+              <div className="songs-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))', gap: '16px' }}>
                 {filteredMyLeadSongs.map((song) => (
                   <div
                     key={song.id}
@@ -276,7 +276,7 @@ export default function LeadNotes({
                         >
                           {song.title}
                         </Link>
-                        <KeyBadge musicKey={song.key || song.originalKey || 'C'} />
+                        <KeyBadge songKey={song.key || song.originalKey || 'C'} />
                       </div>
 
                       {song.artist && (
@@ -350,8 +350,8 @@ export default function LeadNotes({
                       gap: '12px'
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: '220px', flex: 1 }}>
-                      <KeyBadge musicKey={song.key || song.originalKey || 'C'} />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flex: '1 1 200px' }}>
+                      <KeyBadge songKey={song.key || song.originalKey || 'C'} />
                       <div>
                         <Link
                           to={`/songs/${song.id}`}
@@ -451,7 +451,7 @@ export default function LeadNotes({
                 />
               </div>
             ) : viewMode === 'grid' ? (
-              <div className="songs-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '16px' }}>
+              <div className="songs-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))', gap: '16px' }}>
                 {filteredAvailableSongs.map((song) => {
                   const isAdded = (leadSongIds || []).includes(song.id);
                   return (
@@ -480,7 +480,7 @@ export default function LeadNotes({
                           >
                             {song.title}
                           </Link>
-                          <KeyBadge musicKey={song.key || song.originalKey || 'C'} />
+                          <KeyBadge songKey={song.key || song.originalKey || 'C'} />
                         </div>
 
                         {song.artist && (
@@ -560,8 +560,8 @@ export default function LeadNotes({
                         gap: '12px'
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: '220px', flex: 1 }}>
-                        <KeyBadge musicKey={song.key || song.originalKey || 'C'} />
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flex: '1 1 200px' }}>
+                        <KeyBadge songKey={song.key || song.originalKey || 'C'} />
                         <div>
                           <Link
                             to={`/songs/${song.id}`}

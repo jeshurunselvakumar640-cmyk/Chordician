@@ -6,6 +6,9 @@ import {
   transposeChordLine,
   transposeNoteLine,
   transposeNoteWithOctave,
+  transposeLeadLine,
+  findChordsInLine,
+  transposeChordAtIndex,
   calculateSemitoneDistance,
   semitoneToNoteName
 } from '../../services/transposer.js';
@@ -270,6 +273,123 @@ describe('Transpose Note Spelling & Key-Aware Audit Engine (Part B)', () => {
         assert.equal(roundTrip2, root, `Round-trip (-1, +1) on ${root} must return ${root}`);
         assert.equal(shiftPlus12, root, `+12 shift on ${root} must return ${root}`);
         assert.equal(shiftMinus12, root, `-12 shift on ${root} must return ${root}`);
+      }
+    });
+  });
+
+  describe('8. Individual Chord Transposition in Song Editor', () => {
+    it('8.1. Detects chords and indices in a chord line', () => {
+      const line = 'C         G         Am        F';
+      const chords = findChordsInLine(line);
+      assert.equal(chords.length, 4);
+      assert.equal(chords[0].chord, 'C');
+      assert.equal(chords[1].chord, 'G');
+      assert.equal(chords[2].chord, 'Am');
+      assert.equal(chords[3].chord, 'F');
+    });
+
+    it('8.2. Transposes only the selected chord by +1 semitone without affecting other chords', () => {
+      const line = 'C         G         Am';
+      // Transpose first chord (C -> C#)
+      const stepUp = transposeChordAtIndex(line, 0, 1, 'sharp');
+      assert.ok(stepUp.startsWith('C#'));
+      assert.ok(stepUp.includes('G'));
+      assert.ok(stepUp.includes('Am'));
+
+      // Check alignment: 'G' was at index 10, Am was at index 20
+      const gIndex = stepUp.indexOf('G');
+      assert.equal(gIndex, 10, 'Subsequent chord G must remain at exact column offset 10');
+    });
+
+    it('8.3. Transposes only the selected chord by -1 semitone without affecting other chords', () => {
+      const line = 'C#        G         Am';
+      // Transpose first chord down (C# -> C)
+      const stepDown = transposeChordAtIndex(line, 0, -1, 'sharp');
+      assert.ok(stepDown.startsWith('C '));
+      const gIndex = stepDown.indexOf('G');
+      assert.equal(gIndex, 10, 'Subsequent chord G must remain at exact column offset 10');
+    });
+
+    it('8.4. Preserves chord qualities: minor, maj7, 7, sus4, dim, aug, and slash chords', () => {
+      const line = 'Cmaj7   F#m7   Bsus4   G/B   Adim   Caug';
+      assert.equal(transposeChordAtIndex(line, 0, 1, 'sharp').split(/\s+/)[0], 'C#maj7');
+      assert.equal(transposeChordAtIndex(line, 1, 1, 'sharp').split(/\s+/)[1], 'Gm7');
+      assert.equal(transposeChordAtIndex(line, 2, 1, 'sharp').split(/\s+/)[2], 'Csus4');
+      assert.equal(transposeChordAtIndex(line, 3, 1, 'sharp').split(/\s+/)[3], 'G#/C');
+      assert.equal(transposeChordAtIndex(line, 4, 1, 'sharp').split(/\s+/)[4], 'A#dim');
+      assert.equal(transposeChordAtIndex(line, 5, 1, 'sharp').split(/\s+/)[5], 'C#aug');
+    });
+  });
+
+  describe('9. Line-wise Octave-Aware Lead Editor Transposition', () => {
+    it('9.1. Exact Scenario 1 Table: D scale -> C scale (-2 semitones)', () => {
+      const scenario1Cases = [
+        ['C#', 'B'],
+        ['D', 'C'],
+        ['D#', 'C#'],
+        ['E', 'D'],
+        ['F', 'D#'],
+        ['F#', 'E'],
+        ['G', 'F'],
+        ['G#', 'F#'],
+        ['A', 'G'],
+        ['A#', 'G#'],
+        ['B', 'A'],
+        ["C'", "A#'"],
+        ["C#'", "B'"],
+        ["D'", "C'"],
+        ['C2', 'A#2'],
+        ['C#2', 'B2']
+      ];
+
+      for (const [input, expected] of scenario1Cases) {
+        const result = transposeLeadLine(input, -2, 'sharp');
+        assert.equal(
+          result,
+          expected,
+          `Failed Scenario 1 transpose: ${input} (-2 semitones) -> expected ${expected}, got ${result}`
+        );
+      }
+    });
+
+    it('9.2. Transposes multiple notes in a single line independently', () => {
+      const leadLine = 'C# D# F# G#';
+      const transposed = transposeLeadLine(leadLine, -2, 'sharp');
+      assert.equal(transposed, 'B C# E F#');
+    });
+
+    it('9.3. Preserves octave markers across boundaries (C# -> B, NOT B\'; C#2 -> B2, NOT B1)', () => {
+      assert.equal(transposeLeadLine('C#', -2, 'sharp'), 'B');
+      assert.equal(transposeLeadLine("C#'", -2, 'sharp'), "B'");
+      assert.equal(transposeLeadLine('C#2', -2, 'sharp'), 'B2');
+      assert.equal(transposeLeadLine('D', -2, 'sharp'), 'C');
+      assert.equal(transposeLeadLine("D'", -2, 'sharp'), "C'");
+      assert.equal(transposeLeadLine('D2', -2, 'sharp'), 'C2');
+    });
+
+    it('9.4. Preserves whitespace, separators, and barlines', () => {
+      const formatted = 'C#  |  D#  -  F#  ||  G#';
+      const transposed = transposeLeadLine(formatted, -2, 'sharp');
+      assert.equal(transposed, 'B  |  C#  -  E  ||  F#');
+    });
+
+    it('9.5. All 12 musical keys upward (+1) and downward (-1) transposition', () => {
+      const all12 = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+      for (let i = 0; i < 12; i++) {
+        const root = all12[i];
+        const nextExpected = all12[(i + 1) % 12];
+        const prevExpected = all12[(i - 1 + 12) % 12];
+
+        assert.equal(transposeLeadLine(root, 1, 'sharp'), nextExpected, `${root} + 1st -> ${nextExpected}`);
+        assert.equal(transposeLeadLine(root, -1, 'sharp'), prevExpected, `${root} - 1st -> ${prevExpected}`);
+
+        // With higher octave apostrophe
+        assert.equal(transposeLeadLine(`${root}'`, 1, 'sharp'), `${nextExpected}'`);
+        assert.equal(transposeLeadLine(`${root}'`, -1, 'sharp'), `${prevExpected}'`);
+
+        // With lower octave 2
+        assert.equal(transposeLeadLine(`${root}2`, 1, 'sharp'), `${nextExpected}2`);
+        assert.equal(transposeLeadLine(`${root}2`, -1, 'sharp'), `${prevExpected}2`);
       }
     });
   });

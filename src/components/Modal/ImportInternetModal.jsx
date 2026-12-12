@@ -5,30 +5,33 @@ import {
   Sparkles,
   X,
   Loader2,
-  CheckCircle2,
   AlertCircle,
   ArrowRight,
-  ClipboardPaste,
-  FileText,
-  ExternalLink,
-  RotateCcw
+  ExternalLink
 } from 'lucide-react';
-import { searchAndImportFromInternet } from '../../services/internetSongImporter.js';
+import { searchInternetSongs } from '../../services/internetSongImporter.js';
 import { useToast } from '../../context/ToastContext.jsx';
 
 export default function ImportInternetModal({
   isOpen,
   onClose,
-  onPassToSmartPaster
+  onSelectUrlResult,
+  searchQuery: controlledQuery,
+  onSearchQueryChange,
+  searchResults: controlledResults,
+  onSearchResultsChange
 }) {
   const { showToast } = useToast();
 
-  const [searchQuery, setSearchQuery] = useState('');
+  const [localQuery, setLocalQuery] = useState('');
+  const [localResults, setLocalResults] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
-  const [searchStep, setSearchStep] = useState(1);
-  const [searchStatusMsg, setSearchStatusMsg] = useState('Searching allowlisted sources in order...');
-  const [searchResult, setSearchResult] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
+
+  const searchQuery = controlledQuery !== undefined ? controlledQuery : localQuery;
+  const setSearchQuery = onSearchQueryChange || setLocalQuery;
+  const searchResults = controlledResults !== undefined ? controlledResults : localResults;
+  const setSearchResults = onSearchResultsChange || setLocalResults;
 
   if (!isOpen) return null;
 
@@ -40,68 +43,38 @@ export default function ImportInternetModal({
     }
 
     setIsSearching(true);
-    setSearchStep(1);
-    setSearchStatusMsg('Checking source 1: chordsver.com...');
-    setSearchResult(null);
+    setSearchResults([]);
     setErrorMessage(null);
 
-    // Multi-stage progressive status feedback
-    const t1 = setTimeout(() => {
-      setSearchStep(2);
-      setSearchStatusMsg('Checking sources: thegodsmusic.com & tamilchristiansongs.in...');
-    }, 1200);
-
-    const t2 = setTimeout(() => {
-      setSearchStep(3);
-      setSearchStatusMsg('Checking churchspot.com & songsofpraise.in...');
-    }, 2800);
-
-    const t3 = setTimeout(() => {
-      setSearchStep(4);
-      setSearchStatusMsg('Filtering Romanized lyrics & sanitizing chord blocks...');
-    }, 4500);
-
     try {
-      const res = await searchAndImportFromInternet(q);
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
+      const res = await searchInternetSongs(q);
       setIsSearching(false);
 
-      if (res.success && res.rawContent) {
-        setSearchResult(res);
-        showToast(`✓ Found song on ${res.sourceName || 'internet source'}!`, 'success');
+      if (res.success && Array.isArray(res.results) && res.results.length > 0) {
+        setSearchResults(res.results);
+        showToast(
+          `Found ${res.results.length} chord source${res.results.length > 1 ? 's' : ''}. Select one to import via URL!`,
+          'success'
+        );
       } else {
-        setErrorMessage(res.error || 'Song not found in selected sources.');
+        setErrorMessage(res.error || 'No matching chord pages were found for this song.');
       }
     } catch (err) {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
       setIsSearching(false);
       setErrorMessage(err.message || 'An error occurred during internet search.');
     }
   };
 
-  const handleConfirmPassToSmartPaster = () => {
-    if (!searchResult?.rawContent) return;
-
-    if (typeof onPassToSmartPaster === 'function') {
-      onPassToSmartPaster({
-        rawContent: searchResult.rawContent,
-        title: searchResult.title || searchQuery,
-        artist: searchResult.artist || '',
-        key: searchResult.key || 'C',
-        sourceUrl: searchResult.sourceUrl || '',
-        sourceName: searchResult.sourceName || 'Internet Import'
-      });
-      showToast('Chords passed directly to Smart Paster!', 'success');
+  const handlePickResult = (candidate) => {
+    if (!candidate?.url) return;
+    if (typeof onSelectUrlResult === 'function') {
+      onSelectUrlResult(candidate);
     }
     onClose();
   };
 
-  const handleReset = () => {
-    setSearchResult(null);
+  const handleClear = () => {
+    setSearchResults([]);
     setErrorMessage(null);
     setSearchQuery('');
   };
@@ -111,11 +84,11 @@ export default function ImportInternetModal({
       <div
         className="modal-container import-internet-modal"
         onClick={(e) => e.stopPropagation()}
-        style={{ maxWidth: '680px', width: '92%' }}
+        style={{ maxWidth: '720px', width: '94%' }}
       >
         {/* Modal Header */}
-        <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div className="modal-header" style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-subtle)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
             <div
               style={{
                 width: '38px',
@@ -125,17 +98,18 @@ export default function ImportInternetModal({
                 color: 'white',
                 display: 'flex',
                 alignItems: 'center',
-                justifyContent: 'center'
+                justifyContent: 'center',
+                flexShrink: 0
               }}
             >
               <Globe size={20} />
             </div>
-            <div>
-              <h3 className="modal-title" style={{ margin: 0, fontSize: '1.2rem' }}>
+            <div style={{ minWidth: 0 }}>
+              <h3 className="modal-title" style={{ margin: 0, fontSize: '1.15rem' }}>
                 Import from Internet
               </h3>
               <p style={{ margin: '2px 0 0', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                Search 6 prioritized chord sources with automatic Romanized filtering
+                Search chord websites via Tavily and automatically import from the selected URL
               </p>
             </div>
           </div>
@@ -150,10 +124,10 @@ export default function ImportInternetModal({
         </div>
 
         {/* Modal Body */}
-        <div className="modal-body" style={{ padding: '20px' }}>
+        <div className="modal-body" style={{ padding: '18px 20px', maxHeight: '72dvh', overflowY: 'auto' }}>
           {/* Search Input Box */}
-          <div className="import-internet-search-row" style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
-            <div style={{ position: 'relative', flex: 1 }}>
+          <div className="import-internet-search-row" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '14px' }}>
+            <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 0 }}>
               <Search
                 size={18}
                 style={{
@@ -161,13 +135,14 @@ export default function ImportInternetModal({
                   left: '12px',
                   top: '50%',
                   transform: 'translateY(-50%)',
-                  color: 'var(--text-muted)'
+                  color: 'var(--text-muted)',
+                  pointerEvents: 'none'
                 }}
               />
               <input
                 type="text"
                 className="form-input font-sans"
-                placeholder="Enter song title (e.g. Uyar Malaiyo, Pavitra Aatma Aa)..."
+                placeholder="Enter song name (e.g. Pavitra Aatma Aa, Uyar Malaiyo)..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -177,22 +152,24 @@ export default function ImportInternetModal({
                   }
                 }}
                 disabled={isSearching}
-                style={{ paddingLeft: '38px', height: '44px', fontSize: '0.94rem' }}
+                style={{ paddingLeft: '38px', paddingRight: '34px', height: '44px', fontSize: '0.94rem' }}
                 autoFocus
               />
-              {searchQuery && (
+              {searchQuery && !isSearching && (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery('')}
+                  onClick={handleClear}
+                  aria-label="Clear search"
                   style={{
                     position: 'absolute',
-                    right: '10px',
+                    right: '8px',
                     top: '50%',
                     transform: 'translateY(-50%)',
                     background: 'transparent',
                     border: 'none',
                     color: 'var(--text-muted)',
-                    cursor: 'pointer'
+                    cursor: 'pointer',
+                    padding: '4px'
                   }}
                 >
                   <X size={16} />
@@ -205,7 +182,7 @@ export default function ImportInternetModal({
               className="btn btn-primary"
               onClick={() => handleSearch()}
               disabled={isSearching || !searchQuery.trim()}
-              style={{ minWidth: '150px', height: '44px', justifyContent: 'center' }}
+              style={{ minWidth: '148px', height: '44px', justifyContent: 'center', flexShrink: 0 }}
             >
               {isSearching ? (
                 <>
@@ -215,61 +192,31 @@ export default function ImportInternetModal({
               ) : (
                 <>
                   <Sparkles size={16} />
-                  <span>Search & Import</span>
+                  <span>Import Chords</span>
                 </>
               )}
             </button>
           </div>
 
-          {/* Ordered Sources Ribbon */}
-          <div
-            style={{
-              padding: '8px 12px',
-              backgroundColor: 'var(--bg-surface)',
-              borderRadius: 'var(--radius-md)',
-              border: '1px solid var(--border-subtle)',
-              marginBottom: '16px',
-              fontSize: '0.78rem',
-              color: 'var(--text-muted)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              flexWrap: 'wrap'
-            }}
-          >
-            <span style={{ fontWeight: 600, color: 'var(--text-main)' }}>Priority Sources:</span>
-            <span className="source-pill">1. chordsver</span>
-            <span>→</span>
-            <span className="source-pill">2. thegodsmusic</span>
-            <span>→</span>
-            <span className="source-pill">3. tamilchristiansongs</span>
-            <span>→</span>
-            <span className="source-pill">4. churchspot</span>
-            <span>→</span>
-            <span className="source-pill">5. songsofpraise</span>
-            <span>→</span>
-            <span className="source-pill">6. yeshukegeet</span>
-          </div>
-
-          {/* Live Progress / Loading Indicator */}
+          {/* Live Searching State */}
           {isSearching && (
             <div
               style={{
-                padding: '16px 20px',
+                padding: '16px 18px',
                 backgroundColor: 'rgba(99, 102, 241, 0.08)',
                 border: '1px solid rgba(99, 102, 241, 0.25)',
                 borderRadius: 'var(--radius-md)',
                 marginBottom: '16px'
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
-                <Loader2 size={20} className="animate-spin" style={{ color: 'var(--color-primary)' }} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '6px' }}>
+                <Loader2 size={19} className="animate-spin" style={{ color: 'var(--color-primary)' }} />
                 <strong style={{ fontSize: '0.92rem', color: 'var(--text-main)' }}>
-                  {searchStatusMsg}
+                  Searching chord websites for "{searchQuery.trim()}"...
                 </strong>
               </div>
-              <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', paddingLeft: '30px' }}>
-                Searching allowlisted sources with fuzzy title matching and Romanized script filtering...
+              <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', paddingLeft: '29px' }}>
+                Ranking pages containing chord progressions and lyrics...
               </div>
             </div>
           )}
@@ -278,113 +225,149 @@ export default function ImportInternetModal({
           {errorMessage && !isSearching && (
             <div
               style={{
-                padding: '14px 16px',
+                padding: '12px 14px',
                 backgroundColor: 'rgba(239, 68, 68, 0.1)',
                 border: '1px solid rgba(239, 68, 68, 0.3)',
                 borderRadius: 'var(--radius-md)',
-                marginBottom: '16px',
+                marginBottom: '14px',
                 display: 'flex',
-                alignItems: 'center',
+                alignItems: 'flex-start',
                 gap: '10px',
                 color: '#ef4444',
-                fontSize: '0.88rem'
+                fontSize: '0.86rem'
               }}
             >
-              <AlertCircle size={20} style={{ flexShrink: 0 }} />
-              <div>
-                <strong>Song not found in selected sources</strong>
-                <p style={{ margin: '2px 0 0', color: 'var(--text-muted)', fontSize: '0.82rem' }}>
-                  {errorMessage}. You can search using alternate spelling or paste the chords directly into Smart Paster.
+              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '2px' }} />
+              <div style={{ minWidth: 0 }}>
+                <strong>No search results found</strong>
+                <p style={{ margin: '2px 0 0', color: 'var(--text-muted)', fontSize: '0.82rem', lineHeight: 1.45 }}>
+                  {errorMessage}
                 </p>
               </div>
             </div>
           )}
 
-          {/* Quick Preview Box of Found Chords & Lyrics */}
-          {searchResult && (
-            <div className="import-internet-preview-card" style={{ marginTop: '8px' }}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  marginBottom: '10px',
-                  flexWrap: 'wrap',
-                  gap: '8px'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <CheckCircle2 size={18} style={{ color: 'var(--color-success)' }} />
-                  <strong style={{ fontSize: '1rem', color: 'var(--text-main)' }}>
-                    {searchResult.title || searchQuery}
-                  </strong>
-                  {searchResult.key && (
-                    <span
-                      style={{
-                        padding: '2px 8px',
-                        borderRadius: '4px',
-                        backgroundColor: 'var(--color-primary-light)',
-                        color: 'var(--color-primary)',
-                        fontWeight: 700,
-                        fontSize: '0.78rem'
+          {/* Search Results Selection List */}
+          {searchResults.length > 0 && !isSearching && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                  Select a result to extract with Import from URL ({searchResults.length} found):
+                </span>
+              </div>
+
+              {searchResults.map((item) => (
+                <div
+                  key={item.url}
+                  onClick={() => handlePickResult(item)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handlePickResult(item);
+                    }
+                  }}
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 'var(--radius-md)',
+                    backgroundColor: 'var(--bg-surface)',
+                    border: item.hasChordSignals
+                      ? '1px solid rgba(99, 102, 241, 0.32)'
+                      : '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                    cursor: 'pointer',
+                    transition: 'border-color var(--transition-fast), transform var(--transition-fast)'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: 0, flex: '1 1 260px' }}>
+                      <div style={{ fontWeight: 700, fontSize: '0.94rem', color: 'var(--text-main)', lineHeight: 1.35, wordBreak: 'break-word' }}>
+                        {item.title}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '4px' }}>
+                        <span
+                          className="badge badge-primary"
+                          style={{ fontSize: '0.72rem', padding: '2px 8px' }}
+                        >
+                          {item.domain}
+                        </span>
+                        {item.hasChordSignals && (
+                          <span
+                            className="badge badge-success"
+                            style={{ fontSize: '0.72rem', padding: '2px 8px' }}
+                          >
+                            {item.chordSignalReason || 'Chord Match'}
+                          </span>
+                        )}
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          style={{
+                            fontSize: '0.74rem',
+                            color: 'var(--text-muted)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            textDecoration: 'none',
+                            maxWidth: '240px',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap'
+                          }}
+                          title={item.url}
+                        >
+                          <span>{item.url}</span>
+                          <ExternalLink size={11} style={{ flexShrink: 0 }} />
+                        </a>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handlePickResult(item);
                       }}
+                      style={{ flexShrink: 0, minHeight: '36px' }}
                     >
-                      Key: {searchResult.key}
-                    </span>
+                      <span>Import from URL</span>
+                      <ArrowRight size={14} />
+                    </button>
+                  </div>
+
+                  {item.snippet && (
+                    <p style={{
+                      margin: 0,
+                      fontSize: '0.8rem',
+                      color: 'var(--text-muted)',
+                      lineHeight: 1.45,
+                      display: '-webkit-box',
+                      WebkitLineClamp: 2,
+                      WebkitBoxOrient: 'vertical',
+                      overflow: 'hidden'
+                    }}>
+                      {item.snippet}
+                    </p>
                   )}
                 </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span
-                    style={{
-                      fontSize: '0.78rem',
-                      padding: '3px 8px',
-                      borderRadius: '12px',
-                      backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                      color: '#10b981',
-                      border: '1px solid rgba(16, 185, 129, 0.3)',
-                      fontWeight: 600
-                    }}
-                  >
-                    Source: {searchResult.sourceName}
-                  </span>
-                </div>
-              </div>
-
-              {/* Formatted Chord Preview Box */}
-              <div
-                style={{
-                  maxHeight: '260px',
-                  overflowY: 'auto',
-                  backgroundColor: 'var(--bg-app)',
-                  padding: '14px 16px',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--border-subtle)',
-                  fontFamily: 'var(--font-mono, monospace)',
-                  fontSize: '0.85rem',
-                  lineHeight: '1.45',
-                  color: 'var(--chord-text, #818cf8)',
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word'
-                }}
-              >
-                {searchResult.rawContent}
-              </div>
-
-              <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: '8px 0 0' }}>
-                ✨ Romanized text and chords extracted cleanly. Clicking below will pass this directly into Chordex Smart Paster.
-              </p>
+              ))}
             </div>
           )}
 
           {/* Sample quick search pills */}
-          {!searchResult && !isSearching && (
+          {searchResults.length === 0 && !isSearching && (
             <div style={{ marginTop: '14px' }}>
               <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginRight: '8px' }}>
-                Sample titles to try:
+                Try searching a song title:
               </span>
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
-                {['Uyar Malaiyo', 'Pavitra Aatma Aa', 'Maravaamal Ninaiththeeraiyaa', 'Mere Jeevan Mai', 'Bless The Lord 10,000 Reasons'].map((sample) => (
+                {['Pavitra Aatma Aa', 'Uyar Malaiyo', 'Maravaamal Ninaiththeeraiyaa', '10,000 Reasons Matt Redman', 'Way Maker Sinach'].map((sample) => (
                   <button
                     key={sample}
                     type="button"
@@ -393,7 +376,7 @@ export default function ImportInternetModal({
                       setSearchQuery(sample);
                       handleSearch(sample);
                     }}
-                    style={{ fontSize: '0.78rem', padding: '3px 8px', border: '1px dashed var(--border-subtle)' }}
+                    style={{ fontSize: '0.78rem', padding: '4px 10px', border: '1px dashed var(--border-medium)' }}
                   >
                     {sample}
                   </button>
@@ -404,37 +387,35 @@ export default function ImportInternetModal({
         </div>
 
         {/* Modal Footer */}
-        <div className="modal-footer" style={{ padding: '14px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div
+          className="modal-footer"
+          style={{
+            padding: '14px 20px',
+            borderTop: '1px solid var(--border-subtle)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '8px'
+          }}
+        >
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={onClose}
           >
-            Cancel
+            Close
           </button>
 
-          {searchResult ? (
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={handleConfirmPassToSmartPaster}
-              style={{ minWidth: '180px', gap: '8px' }}
-            >
-              <ClipboardPaste size={16} />
-              <span>Pass to Smart Paster</span>
-              <ArrowRight size={15} />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => handleSearch()}
-              disabled={isSearching || !searchQuery.trim()}
-            >
-              <Search size={14} />
-              <span>Search Internet Sources</span>
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => handleSearch()}
+            disabled={isSearching || !searchQuery.trim()}
+          >
+            <Search size={14} />
+            <span>Search Chords</span>
+          </button>
         </div>
       </div>
     </div>

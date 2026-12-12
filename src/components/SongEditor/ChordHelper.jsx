@@ -13,7 +13,7 @@ export default function ChordHelper({ rowType, onInsert, selectedKey }) {
       <div className="chord-helper-panel">
         {/* Key-specific Diatonic Chords */}
         {keyChords.length > 0 && (
-          <div className="chord-helper-key-group" style={{ marginBottom: '10px', paddingBottom: '8px', borderBottom: '1px solid rgba(255, 255, 255, 0.08)' }}>
+          <div className="chord-helper-key-group" style={{ marginBottom: '10px', paddingBottom: '8px', borderBottom: '1px solid var(--border-subtle)' }}>
             <div className="chord-helper-header" style={{ marginBottom: '6px' }}>
               <span className="chord-helper-label" style={{ color: 'var(--color-primary, #6366f1)', fontWeight: 700 }}>
                 Key Chords ({selectedKey}):

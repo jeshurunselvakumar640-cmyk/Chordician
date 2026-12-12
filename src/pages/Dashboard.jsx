@@ -337,7 +337,7 @@ export default function Dashboard({
               gap: '8px',
               overflowX: 'auto',
               paddingTop: '12px',
-              borderTop: '1px solid rgba(255, 255, 255, 0.08)'
+              borderTop: '1px solid var(--border-subtle)'
             }}
           >
             {sundaySongs.map((song, index) => (
@@ -699,7 +699,7 @@ export default function Dashboard({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 260px), 1fr))',
                 gap: '10px',
                 marginTop: '12px'
               }}

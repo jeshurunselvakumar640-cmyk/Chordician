@@ -46,7 +46,7 @@ export default function PerformanceModal({
   onNextSong,
   onPrevSong
 }) {
-  const [fontSize, setFontSize] = useState('large'); // 'small', 'normal', 'large', 'xlarge'
+  const [fontSize, setFontSize] = useState('small'); // 'small' by default whenever Play Mode is entered
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isScrolling, setIsScrolling] = useState(false);
   const [scrollSpeed, setScrollSpeed] = useState(2); // 1 to 5
@@ -60,6 +60,13 @@ export default function PerformanceModal({
       return 'auto';
     }
   });
+
+  // Ensure small text size is applied whenever Play Mode is opened
+  useEffect(() => {
+    if (isOpen) {
+      setFontSize('small');
+    }
+  }, [isOpen]);
 
   const handleSetLayoutPreference = (pref) => {
     setLayoutPreference(pref);
@@ -76,6 +83,7 @@ export default function PerformanceModal({
   const [isToolbarVisible, setIsToolbarVisible] = useState(true);
   const lastScrollTopRef = useRef(0);
   const scrollRafRef = useRef(null);
+  const lastNavDirectionRef = useRef(null);
 
   // Viewport tracking for responsive layout calculation
   const [viewportSize, setViewportSize] = useState(() => ({
@@ -96,8 +104,8 @@ export default function PerformanceModal({
   }, [isOpen]);
 
   const hasSetlist = Array.isArray(setlistSongs) && setlistSongs.length > 1;
-  const canGoNext = hasSetlist && currentIndex < setlistSongs.length - 1;
-  const canGoPrev = hasSetlist && currentIndex > 0;
+  const canGoNext = hasSetlist ? currentIndex < setlistSongs.length - 1 : Boolean(onNextSong);
+  const canGoPrev = hasSetlist ? currentIndex > 0 : Boolean(onPrevSong);
 
   const title = transposedSong?.title || '';
   const artist = transposedSong?.artist || '';
@@ -128,9 +136,11 @@ export default function PerformanceModal({
       if (e.key === 'Escape') {
         onClose();
       } else if (e.key === 'ArrowRight' && canGoNext) {
-        onNextSong();
+        lastNavDirectionRef.current = 'next';
+        onNextSong?.();
       } else if (e.key === 'ArrowLeft' && canGoPrev) {
-        onPrevSong();
+        lastNavDirectionRef.current = 'prev';
+        onPrevSong?.();
       } else if (e.key === ' ') {
         // Spacebar toggles autoscroll
         e.preventDefault();
@@ -279,7 +289,7 @@ export default function PerformanceModal({
     navTimeoutId: null
   });
 
-  // Reset swipe track position when song changes
+  // Reset swipe track position and perform smooth directional slide-in animation when song changes
   useEffect(() => {
     const state = pointerStateRef.current;
     state.isNavigating = false;
@@ -288,15 +298,41 @@ export default function PerformanceModal({
     if (state.navTimeoutId) clearTimeout(state.navTimeoutId);
     if (state.rafId) cancelAnimationFrame(state.rafId);
 
-    if (swipeTrackRef.current) {
-      swipeTrackRef.current.style.transition = 'none';
-      swipeTrackRef.current.style.transform = 'translate3d(0, 0, 0)';
-      swipeTrackRef.current.style.opacity = '1';
-      swipeTrackRef.current.classList.remove('is-dragging');
-    }
     if (swipeHintRef.current) {
       swipeHintRef.current.style.opacity = '0';
       swipeHintRef.current.style.transform = 'translateX(-50%) translateY(-8px) scale(0.95)';
+    }
+
+    if (swipeTrackRef.current) {
+      swipeTrackRef.current.classList.remove('is-dragging');
+      const dir = lastNavDirectionRef.current;
+      lastNavDirectionRef.current = null;
+
+      if (dir === 'next') {
+        // Incoming song enters naturally from the right
+        swipeTrackRef.current.style.transition = 'none';
+        swipeTrackRef.current.style.transform = 'translate3d(60px, 0, 0)';
+        swipeTrackRef.current.style.opacity = '0.2';
+        // Force reflow
+        void swipeTrackRef.current.offsetWidth;
+        swipeTrackRef.current.style.transition = 'transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 240ms ease-out';
+        swipeTrackRef.current.style.transform = 'translate3d(0, 0, 0)';
+        swipeTrackRef.current.style.opacity = '1';
+      } else if (dir === 'prev') {
+        // Incoming song enters naturally from the left
+        swipeTrackRef.current.style.transition = 'none';
+        swipeTrackRef.current.style.transform = 'translate3d(-60px, 0, 0)';
+        swipeTrackRef.current.style.opacity = '0.2';
+        // Force reflow
+        void swipeTrackRef.current.offsetWidth;
+        swipeTrackRef.current.style.transition = 'transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 240ms ease-out';
+        swipeTrackRef.current.style.transform = 'translate3d(0, 0, 0)';
+        swipeTrackRef.current.style.opacity = '1';
+      } else {
+        swipeTrackRef.current.style.transition = 'none';
+        swipeTrackRef.current.style.transform = 'translate3d(0, 0, 0)';
+        swipeTrackRef.current.style.opacity = '1';
+      }
     }
   }, [transposedSong?.id, title, currentIndex]);
 
@@ -317,6 +353,7 @@ export default function PerformanceModal({
     if (state.isNavigating) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const target = e.target;
+    // Prevent accidental swipe when interacting with buttons, inputs, toolbars, or floating controls
     if (
       target &&
       (target.closest('button') ||
@@ -325,7 +362,10 @@ export default function PerformanceModal({
         target.closest('textarea') ||
         target.closest('select') ||
         target.closest('.perf-control-group') ||
-        target.closest('.perf-toolbar-right'))
+        target.closest('.perf-toolbar-right') ||
+        target.closest('.performance-toolbar') ||
+        target.closest('.perf-floating-setlist-bar') ||
+        target.closest('.perf-compact-details-btn'))
     ) {
       return;
     }
@@ -347,16 +387,17 @@ export default function PerformanceModal({
     const dx = e.clientX - state.startX;
     const dy = e.clientY - state.startY;
 
-    // Immediately yield to native vertical scrolling if vertical movement dominates
-    if (Math.abs(dy) > Math.abs(dx)) {
-      state.isVerticalScroll = true;
-      state.isTracking = false;
-      return;
-    }
-
     if (!state.isSwiping) {
-      if (Math.abs(dx) > Math.abs(dy) * 1.5 && Math.abs(dx) > 15) {
-        // Yield to card horizontal scrolling if card can scroll horizontally in swipe direction
+      // Preserve vertical scroll: yield if vertical movement is significant (> 10px) and dominates
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx) * 1.25) {
+        state.isVerticalScroll = true;
+        state.isTracking = false;
+        return;
+      }
+
+      // Activate horizontal swipe only when horizontal gesture is clear (> 12px)
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+        // Yield to card horizontal scroll if inner card can scroll in that direction
         const sectionCard = e.target && e.target.closest('.song-section-card');
         if (sectionCard && sectionCard.scrollWidth > sectionCard.clientWidth + 5) {
           const canScrollRight = sectionCard.scrollLeft < (sectionCard.scrollWidth - sectionCard.clientWidth - 4);
@@ -378,6 +419,7 @@ export default function PerformanceModal({
     }
 
     if (state.isSwiping && swipeTrackRef.current) {
+      // Elastic resistance at playlist boundaries
       let offset = dx;
       if (dx > 0 && !canGoPrev) {
         offset = dx * 0.22;
@@ -449,10 +491,11 @@ export default function PerformanceModal({
           if (state.rafId) cancelAnimationFrame(state.rafId);
           if (state.navTimeoutId) clearTimeout(state.navTimeoutId);
 
-          swipeTrackRef.current.style.transition = 'transform 180ms ease-out, opacity 180ms ease-out';
+          lastNavDirectionRef.current = 'next';
+          swipeTrackRef.current.style.transition = 'transform 200ms cubic-bezier(0.25, 1, 0.5, 1), opacity 200ms ease-out';
           swipeTrackRef.current.style.transform = 'translate3d(-100vw, 0, 0)';
           swipeTrackRef.current.style.opacity = '0.3';
-          onNextSong();
+          onNextSong?.();
 
           state.navTimeoutId = setTimeout(() => {
             state.isNavigating = false;
@@ -471,10 +514,11 @@ export default function PerformanceModal({
           if (state.rafId) cancelAnimationFrame(state.rafId);
           if (state.navTimeoutId) clearTimeout(state.navTimeoutId);
 
-          swipeTrackRef.current.style.transition = 'transform 180ms ease-out, opacity 180ms ease-out';
+          lastNavDirectionRef.current = 'prev';
+          swipeTrackRef.current.style.transition = 'transform 200ms cubic-bezier(0.25, 1, 0.5, 1), opacity 200ms ease-out';
           swipeTrackRef.current.style.transform = 'translate3d(100vw, 0, 0)';
           swipeTrackRef.current.style.opacity = '0.3';
-          onPrevSong();
+          onPrevSong?.();
 
           state.navTimeoutId = setTimeout(() => {
             state.isNavigating = false;
@@ -926,7 +970,10 @@ export default function PerformanceModal({
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={onPrevSong}
+            onClick={() => {
+              lastNavDirectionRef.current = 'prev';
+              onPrevSong?.();
+            }}
             disabled={!canGoPrev}
             style={{ borderRadius: '20px', padding: '5px 12px' }}
             title="Go to previous song in setlist"
@@ -942,7 +989,10 @@ export default function PerformanceModal({
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={onNextSong}
+            onClick={() => {
+              lastNavDirectionRef.current = 'next';
+              onNextSong?.();
+            }}
             disabled={!canGoNext}
             style={{ borderRadius: '20px', padding: '5px 12px' }}
             title="Go to next song in setlist"

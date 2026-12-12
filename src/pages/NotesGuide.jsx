@@ -414,7 +414,7 @@ export default function NotesGuide() {
           </div>
 
           {/* Complete 24 Key Tables */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '24px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '24px' }}>
             {/* 12 Major Keys Table */}
             <div style={{ overflowX: 'auto' }}>
               <h3 style={{ fontSize: '1.05rem', fontWeight: '700', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -431,11 +431,11 @@ export default function NotesGuide() {
                 </thead>
                 <tbody>
                   {MAJOR_KEY_FAMILIES.map((k) => (
-                    <tr key={k.key} style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
+                    <tr key={k.key} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                       <td style={{ padding: '8px 10px', fontWeight: '700', color: 'var(--color-primary)' }}>{k.key}</td>
                       <td style={{ padding: '8px 10px', fontFamily: 'monospace' }}>{k.core.join('  ')}</td>
                       <td style={{ padding: '8px 10px', fontFamily: 'monospace', color: 'var(--text-muted)' }}>{k.relative.join('  ')}</td>
-                      <td style={{ padding: '8px 10px', fontFamily: 'monospace', color: '#f59e0b' }}>{k.dim}</td>
+                      <td style={{ padding: '8px 10px', fontFamily: 'monospace', color: 'var(--bass-text)' }}>{k.dim}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -460,11 +460,11 @@ export default function NotesGuide() {
                 </thead>
                 <tbody>
                   {MINOR_KEY_FAMILIES.map((k) => (
-                    <tr key={k.key} style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
+                    <tr key={k.key} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                       <td style={{ padding: '8px 10px', fontWeight: '700', color: 'var(--color-primary, #6366f1)' }}>{k.key}</td>
                       <td style={{ padding: '8px 10px', fontFamily: 'monospace' }}>{k.core.join('  ')}</td>
                       <td style={{ padding: '8px 10px', fontFamily: 'monospace', color: 'var(--text-muted)' }}>{k.relativeMajor.join('  ')}</td>
-                      <td style={{ padding: '8px 10px', fontFamily: 'monospace', color: '#f59e0b' }}>{k.dim}</td>
+                      <td style={{ padding: '8px 10px', fontFamily: 'monospace', color: 'var(--bass-text)' }}>{k.dim}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { useParams, useNavigate, useLocation, useSearchParams, Link } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   ArrowLeft,
   Heart,
@@ -23,16 +23,16 @@ import {
   Crown,
   Wine,
   Mail,
-  FileMusic
+  FileMusic,
+  KeyRound
 } from 'lucide-react';
-import { getSongById } from '../firebase/songs.js';
-import { transposeSong } from '../services/transposer.js';
+import { getSongById, updateSong } from '../firebase/songs.js';
+import { transposeSong, transposeSongPermanently, formatKeyDisplayName } from '../services/transposer.js';
 import { formatStyleCode, formatMainStyleHighlight, resolveFullStyle, getStyleNumberCode } from '../data/songStyles.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { useThisSunday } from '../context/ThisSundayContext.jsx';
 import { useCommunion } from '../context/CommunionContext.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
-import { useAppMode } from '../context/AppModeContext.jsx';
 import KeyBadge from '../components/UI/KeyBadge';
 import TransposeBar from '../components/Transposer/TransposeBar';
 import SongViewer from '../components/SongView/SongViewer';
@@ -41,6 +41,7 @@ import ConfirmModal from '../components/Modal/ConfirmModal';
 import ShareModal from '../components/Modal/ShareModal';
 import ContactModal from '../components/Modal/ContactModal';
 import NotationModal from '../components/Notation/NotationModal';
+import ChangeKeyModal from '../components/Modal/ChangeKeyModal';
 import { getLeadNoteCount } from '../engine/notation/leadPitchParser.js';
 import ErrorBoundary from '../components/UI/ErrorBoundary';
 import { SongDetailsSkeleton } from '../components/UI/SkeletonLoader';
@@ -52,31 +53,12 @@ export default function SongDetails({
 }) {
   const { id } = useParams();
   const navigate = useNavigate();
-  const location = useLocation();
-  const [searchParams] = useSearchParams();
-  const { setAppMode } = useAppMode();
   const { showToast } = useToast();
   const { canEdit, canEditSong } = useAuth();
 
-  const fromLyricalParam = searchParams.get('fromLyrical') === 'true' || Boolean(location.state?.fromLyrical);
-  const lyricalSongId = searchParams.get('lyricalSongId') || location.state?.lyricalSongId || (typeof window !== 'undefined' ? sessionStorage.getItem('chordician_return_to_lyrical') : null);
-  const isFromLyrical = Boolean(fromLyricalParam || (lyricalSongId && (typeof window !== 'undefined' && sessionStorage.getItem('chordician_return_to_lyrical'))));
-
   const handleBackNavigation = useCallback(() => {
-    if (isFromLyrical && lyricalSongId) {
-      try {
-        sessionStorage.removeItem('chordician_return_to_lyrical');
-      } catch {}
-      if (typeof window !== 'undefined') {
-        window.history.pushState({}, '', `/song/${lyricalSongId}`);
-      }
-      if (setAppMode) {
-        setAppMode('lyrical');
-      }
-    } else {
-      navigate('/songs');
-    }
-  }, [isFromLyrical, lyricalSongId, setAppMode, navigate]);
+    navigate('/songs');
+  }, [navigate]);
 
   const [song, setSong] = useState(() => {
     return (Array.isArray(cachedSongs) ? cachedSongs.find((s) => s && s.id === id) : null) || null;
@@ -92,20 +74,11 @@ export default function SongDetails({
   const [isDeleting, setIsDeleting] = useState(false);
   const [isContactOpen, setIsContactOpen] = useState(false);
   const [isNotationModalOpen, setIsNotationModalOpen] = useState(false);
+  const [isChangeKeyModalOpen, setIsChangeKeyModalOpen] = useState(false);
+  const [isSavingPermanentKey, setIsSavingPermanentKey] = useState(false);
 
-  // Zoom Level state for songbook view mode (persisted to localStorage)
-  const [zoomLevel, setZoomLevel] = useState(() => {
-    try {
-      const saved = localStorage.getItem('chordician_songbook_zoom');
-      if (saved) {
-        const parsed = Number(saved);
-        if (!isNaN(parsed) && parsed >= 60 && parsed <= 200) {
-          return parsed;
-        }
-      }
-    } catch (e) {}
-    return 100;
-  });
+  // Zoom Level state for songbook view mode (small text size by default when opened)
+  const [zoomLevel, setZoomLevel] = useState(80);
 
   const { 
     isInThisSunday, 
@@ -189,11 +162,8 @@ export default function SongDetails({
   }, [showToast]);
 
   const handleResetZoom = useCallback(() => {
-    setZoomLevel(100);
-    try {
-      localStorage.setItem('chordician_songbook_zoom', '100');
-    } catch (e) {}
-    showToast('Zoom reset to 100%', 'info', 1000);
+    setZoomLevel(80);
+    showToast('Zoom reset to default (80%)', 'info', 1000);
   }, [showToast]);
 
   // Keyboard zoom shortcuts (+ to zoom in, - to zoom out, 0 to reset)
@@ -224,13 +194,28 @@ export default function SongDetails({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleZoomIn, handleZoomOut, handleResetZoom, handleNextSong, handlePrevSong]);
 
+  // Apply small text size by default whenever a song is opened
+  useEffect(() => {
+    setZoomLevel(80);
+  }, [id]);
+
+  // Only reset activeKey when navigating to a different song or its canonical originalKey changes
+  const initializedKeySongRef = useRef({ id: null, originalKey: null });
+
   // Immediately hydrate from cachedSongs when id or cachedSongs changes
   useEffect(() => {
     if (!id || !Array.isArray(cachedSongs)) return;
     const cached = cachedSongs.find((s) => s && s.id === id);
     if (cached) {
       setSong(cached);
-      setActiveKey(cached.originalKey || 'C');
+      const nextOrigKey = cached.originalKey || 'C';
+      if (
+        initializedKeySongRef.current.id !== id ||
+        initializedKeySongRef.current.originalKey !== nextOrigKey
+      ) {
+        setActiveKey(nextOrigKey);
+        initializedKeySongRef.current = { id, originalKey: nextOrigKey };
+      }
       setIsLoading(false);
     }
   }, [id, cachedSongs]);
@@ -266,7 +251,14 @@ export default function SongDetails({
           } catch {}
         }
         setSong({ ...res.data, favorite: fav });
-        setActiveKey(res.data.originalKey || 'C');
+        const nextOrigKey = res.data.originalKey || 'C';
+        if (
+          initializedKeySongRef.current.id !== id ||
+          initializedKeySongRef.current.originalKey !== nextOrigKey
+        ) {
+          setActiveKey(nextOrigKey);
+          initializedKeySongRef.current = { id, originalKey: nextOrigKey };
+        }
       }
       setIsLoading(false);
     }
@@ -573,7 +565,7 @@ export default function SongDetails({
             onClick={handleBackNavigation}
           >
             <ArrowLeft size={16} />
-            <span>{isFromLyrical ? 'Back to Lyrics' : 'Return to Songs Library'}</span>
+            <span>Return to Songs Library</span>
           </button>
           <button
             type="button"
@@ -615,11 +607,11 @@ export default function SongDetails({
           type="button"
           className="btn btn-secondary btn-icon-sm"
           onClick={handleBackNavigation}
-          aria-label={isFromLyrical ? 'Back to Lyrics' : 'Back to song library'}
-          title={isFromLyrical ? 'Back to Lyrics' : 'Back to song library'}
+          aria-label="Back to song library"
+          title="Back to song library"
         >
           <ArrowLeft size={18} />
-          <span className="hide-mobile">{isFromLyrical ? 'Back to Lyrics' : 'All Songs'}</span>
+          <span className="hide-mobile">All Songs</span>
         </button>
 
         <div className="song-details-action-group">
@@ -861,6 +853,18 @@ export default function SongDetails({
             <span className="badge badge-key">
               Key: <strong>{originalKey || 'C'}</strong>
             </span>
+            {userCanEdit && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setIsChangeKeyModalOpen(true)}
+                style={{ minHeight: '28px', padding: '3px 10px', fontSize: '0.76rem', borderRadius: 'var(--radius-full)' }}
+                title="Permanently transpose and save this song to a different canonical key"
+              >
+                <KeyRound size={13} style={{ color: 'var(--color-primary)' }} />
+                <span>Change Song Key</span>
+              </button>
+            )}
             {isTransposed && (
               <span className="badge badge-key transposed-badge">
                 Playing in: <strong>{activeKey || originalKey || 'C'}</strong>
@@ -1008,6 +1012,52 @@ export default function SongDetails({
           isLoading={isDeleting}
           onConfirm={handleDeleteConfirm}
           onCancel={() => setIsDeleteModalOpen(false)}
+        />
+      )}
+
+      {/* Permanent Change Song Key Modal */}
+      {isChangeKeyModalOpen && (
+        <ChangeKeyModal
+          isOpen={isChangeKeyModalOpen}
+          songTitle={song?.title || ''}
+          currentKey={song?.originalKey || 'C'}
+          isSubmitting={isSavingPermanentKey}
+          onCancel={() => {
+            if (!isSavingPermanentKey) setIsChangeKeyModalOpen(false);
+          }}
+          onConfirm={async (newKey) => {
+            if (!song || isSavingPermanentKey) return;
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+              showToast('You appear to be offline. Connect to the internet to save permanent key changes.', 'error');
+              return;
+            }
+            setIsSavingPermanentKey(true);
+            try {
+              const transposedPayload = transposeSongPermanently(song, newKey);
+              const res = await updateSong(song.id, transposedPayload);
+              if (!res.success) {
+                showToast(res.error || 'Failed to save permanent key change. Original song preserved.', 'error');
+                return;
+              }
+
+              const nextSavedSong = {
+                ...transposedPayload,
+                updatedAt: new Date().toISOString()
+              };
+
+              setSong(nextSavedSong);
+              initializedKeySongRef.current = { id: song.id, originalKey: newKey };
+              setActiveKey(newKey);
+              window.dispatchEvent(new CustomEvent('chordician:song-updated', { detail: nextSavedSong }));
+              setIsChangeKeyModalOpen(false);
+              showToast(`✓ Song permanently transposed to ${formatKeyDisplayName(newKey)}!`, 'success');
+            } catch (err) {
+              console.error('[Change Song Key Error]:', err);
+              showToast(err?.message || 'Unable to permanently transpose song key.', 'error');
+            } finally {
+              setIsSavingPermanentKey(false);
+            }
+          }}
         />
       )}
 

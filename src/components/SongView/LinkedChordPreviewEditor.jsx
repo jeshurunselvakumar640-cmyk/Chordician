@@ -18,20 +18,21 @@ import { splitLinkedLine, mergeLinkedLines, mergeSections, splitSection, insertS
 import { hasRegionalScript, transliterateSong } from '../../transliteration/index.js';
 
 export default function LinkedChordPreviewEditor({ song, onSongChange }) {
-  if (!song || !song.sections) return null;
-
   const [activeEditingId, setActiveEditingId] = useState(null);
   const [originalSongBackup, setOriginalSongBackup] = useState(null);
   const [isTransliterated, setIsTransliterated] = useState(false);
 
   // Check if current song contains any Tamil or Hindi script
   const hasRegionalLyrics = useMemo(() => {
-    return (song.sections || []).some((sec) =>
+    if (!song?.sections) return false;
+    return song.sections.some((sec) =>
       (sec.rows || []).some(
         (row) => row.type === 'lyrics' && typeof row.content === 'string' && hasRegionalScript(row.content)
       )
     );
   }, [song]);
+
+  if (!song || !song.sections) return null;
 
   // Handler to transliterate all Tamil / Hindi lyrics to English phonetics
   const handleTransliterateToEnglish = () => {

@@ -15,15 +15,27 @@ export function extractSongFromHtml(html, sourceUrl = '') {
   // 1. Extract Metadata from JSON-LD, OpenGraph, Meta tags, and Headers
   const metadata = extractMetadata($, sourceUrl);
 
+  // 1b. Check for embedded Ultimate Guitar .js-store chord chart before stripping scripts/containers
+  const ugExtracted = extractUltimateGuitarStore($, metadata);
+  if (ugExtracted) {
+    return {
+      title: metadata.title,
+      artist: metadata.artist,
+      originalKey: metadata.originalKey,
+      capo: metadata.capo || null,
+      rawText: ugExtracted
+    };
+  }
+
   // 2. Format chord elements before cleaning so inline spans/tags retain chord markers
   formatInlineChordElements($);
 
   // 3. Convert line-break elements to newlines
   $('br, hr').replaceWith('\n');
 
-  // 4. Strip strictly non-content noise elements, sidebars, diagrams, modals, and widgets
+  // 4. Strip strictly non-content noise elements, scripts (including JSON-LD now that metadata is parsed), sidebars, diagrams, modals, and widgets
   $(
-    'script:not([type="application/ld+json"]), style, noscript, iframe, svg, img, picture, ' +
+    'script, style, noscript, iframe, svg, img, picture, ' +
     'audio, video, nav, footer, form, input, button, select, dialog, aside, [role="complementary"], ' +
     '.ad, .ads, .advertisement, .cookie, .cookie-banner, .cookie-consent, ' +
     '.social-share, .comments-area, #comments, .sidebar, #sidebar, .drawer, ' +
@@ -62,6 +74,7 @@ export function extractSongFromHtml(html, sourceUrl = '') {
     title: metadata.title,
     artist: metadata.artist,
     originalKey: metadata.originalKey,
+    capo: metadata.capo || null,
     rawText: songContent
   };
 }
@@ -106,11 +119,17 @@ function formatInlineChordElements($) {
       if ($el.closest('.chordline, .chords-line, .chord-row').length > 0) {
         return;
       }
-      const chordText = ($el.attr('data-chord') || $el.text() || '').trim();
+      const rawAttr = $el.attr('data-chord');
+      const rawText = $el.text() || '';
+      const chordText = (rawAttr || rawText).trim();
       if (chordText && chordText.length <= 14 && isChord(chordText, true)) {
         $el.replaceWith(`[${chordText.replace(/^[\[\(]+|[\]\)]+$/g, '')}]`);
-      } else if (!chordText) {
-        $el.remove();
+      } else if (!chordText && !rawAttr) {
+        if (rawText.includes('\n')) {
+          $el.replaceWith('\n');
+        } else if (rawText.length === 0) {
+          $el.remove();
+        }
       }
     });
   }
@@ -127,11 +146,16 @@ function formatInlineChordElements($) {
       return;
     }
     if ($el.children().length === 0) {
-      const text = $el.text().trim();
+      const rawText = $el.text() || '';
+      const text = rawText.trim();
       if (text && text.length <= 12 && isChord(text, true)) {
         $el.replaceWith(`[${text.replace(/^[\[\(]+|[\]\)]+$/g, '')}]`);
-      } else if (!text || text.length === 0) {
-        $el.remove();
+      } else if (!text) {
+        if (rawText.includes('\n')) {
+          $el.replaceWith('\n');
+        } else if (rawText.length === 0) {
+          $el.remove();
+        }
       }
     }
   });
@@ -394,7 +418,7 @@ export function cleanExtractedSongText(text, metadata = {}) {
       continue;
     }
 
-    if (/^(?:Standard Tuning|Tuning|Capo|Key of the song|Tempo|BPM|Strumming Pattern)\s*[:|-]/i.test(trimmed)) {
+    if (/^(?:\[?\s*(?:Standard Tuning|Tuning|Capo|Key of the song|Key|Scale|Tempo|BPM|Strumming(?:\s+Pattern)?)(?:\s*[:|-]|\s+\d|\s+\[?[A-G][#b]?))/i.test(trimmed)) {
       continue;
     }
     if (/^[eEaAdDgGbB]\s*\|\s*[-0-9pbrh\/~|\s]+$/i.test(trimmed)) {
@@ -405,10 +429,10 @@ export function cleanExtractedSongText(text, metadata = {}) {
       continue;
     }
 
-    if (/^[A-G][#b♭♯\sA-G]+$/i.test(trimmed) && trimmed.length > 15 && !trimmed.includes(' ')) {
+    if (/^[A-G][#b♭♯\sA-G]+$/i.test(trimmed) && trimmed.length > 22 && !trimmed.includes(' ')) {
       continue;
     }
-    if (/^(?:[A-G][#b♭♯]?\s+){5,}[A-G][#b♭♯]?$/i.test(trimmed)) {
+    if (/^(?:[A-G][#b♭♯]?\s+){8,}[A-G][#b♭♯]?$/i.test(trimmed)) {
       continue;
     }
 
@@ -522,12 +546,22 @@ function extractMetadata($, sourceUrl) {
     originalKey = scaleTimeMatch[1].toUpperCase();
   }
 
-  // G. Check for Key in HTML text (e.g. "Key: G" or "Key of C" or "Scale: Dm")
+  // G. Check for Key & Capo in HTML text (e.g. "Key: G", "[ Key Bm ]", "Key of C", "Capo: 2", "Capo 2nd fret")
+  const pageText = $('body').text();
   if (!originalKey) {
-    const pageText = $('body').text();
-    const keyMatch = pageText.match(/\b(?:Key|Scale)(?:\s*:\s*|\s+of\s+)([A-G][#b]?(?:m|maj|min)?)\b/i);
+    const keyMatch = pageText.match(/\b(?:Key|Scale)(?:\s*:\s*|\s+of\s+|\s+)\[?([A-G][#b]?(?:m|maj|min)?)\]?/i);
     if (keyMatch && keyMatch[1]) {
-      originalKey = keyMatch[1].toUpperCase();
+      const k = keyMatch[1].trim();
+      originalKey = k.charAt(0).toUpperCase() + k.slice(1).toLowerCase();
+    }
+  }
+
+  let capo = null;
+  const capoMatch = pageText.match(/\bCapo\s*(?::|-|on|at)?\s*(\d{1,2})(?:st|nd|rd|th)?\b/i);
+  if (capoMatch && capoMatch[1]) {
+    const capoNum = parseInt(capoMatch[1], 10);
+    if (capoNum > 0 && capoNum <= 11) {
+      capo = String(capoNum);
     }
   }
 
@@ -539,7 +573,8 @@ function extractMetadata($, sourceUrl) {
   return {
     title: title || 'Imported Song',
     artist: artist || '',
-    originalKey
+    originalKey,
+    capo
   };
 }
 
@@ -601,6 +636,11 @@ function getNodeFormattedText($el, $) {
   const $clone = $el.clone();
   $clone.find('br, hr').replaceWith('\n');
 
+  // Preserve spacing between table cells so tabular chord charts don't mash tokens together
+  $clone.find('td, th').each((_, elem) => {
+    $(elem).append(' ');
+  });
+
   // Preserve line breaks for line-level chord/lyric containers
   $clone.find(
     'tr, li, [class*="chords-line"], [class*="chord-line"], .chordline, .c-line, .chord-row, .song-line, .lyric-line'
@@ -616,4 +656,36 @@ function getNodeFormattedText($el, $) {
   });
 
   return $clone.text();
+}
+
+/**
+ * Extracts pristine chord/tab markup from Ultimate Guitar `.js-store[data-content]` if present.
+ */
+function extractUltimateGuitarStore($, metadata) {
+  try {
+    const storeAttr = $('.js-store').first().attr('data-content');
+    if (!storeAttr) return null;
+    const parsed = JSON.parse(storeAttr);
+    const tabView = parsed?.store?.page?.data?.tab_view;
+    const rawWiki = tabView?.wiki_tab?.content;
+    if (!rawWiki || typeof rawWiki !== 'string') return null;
+
+    if (!metadata.originalKey && tabView?.meta?.tonality) {
+      metadata.originalKey = String(tabView.meta.tonality).trim();
+    }
+    if (!metadata.capo && tabView?.meta?.capo) {
+      const c = parseInt(tabView.meta.capo, 10);
+      if (c > 0 && c <= 11) metadata.capo = String(c);
+    }
+
+    const normalized = rawWiki
+      .replace(/\r\n/g, '\n')
+      .replace(/\[tab\]|\[\/tab\]/gi, '')
+      .replace(/\[ch\](.*?)\[\/ch\]/gi, '$1')
+      .trim();
+
+    return extractSongContent(normalized, { metadata });
+  } catch {
+    return null;
+  }
 }

@@ -11,7 +11,7 @@ export function DeviceModeProvider({ children }) {
 
   useEffect(() => {
     const metaViewport = document.querySelector('meta[name="viewport"]');
-    
+
     if (isDesktopMode) {
       document.documentElement.classList.add('desktop-mode-forced');
       document.body.classList.add('desktop-mode-forced');
@@ -27,7 +27,7 @@ export function DeviceModeProvider({ children }) {
       if (metaViewport) {
         metaViewport.setAttribute(
           'content',
-          'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover'
+          'width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover'
         );
       }
     }

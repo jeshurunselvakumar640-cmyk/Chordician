@@ -17,6 +17,14 @@ export function ThemeProvider({ children }) {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     document.documentElement.style.colorScheme = theme;
+    if (document.body) {
+      document.body.style.backgroundColor = theme === 'light' ? '#f8fafc' : '#080c14';
+      document.body.style.color = theme === 'light' ? '#0f172a' : '#f8fafc';
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'light' ? '#f8fafc' : '#0b0f19');
+    }
     setStoredTheme(theme);
   }, [theme]);
 
