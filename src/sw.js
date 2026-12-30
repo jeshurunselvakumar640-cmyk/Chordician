@@ -1,6 +1,6 @@
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
-import { NetworkOnly, NetworkFirst, StaleWhileRevalidate, CacheFirst } from 'workbox-strategies';
+import { NetworkOnly, StaleWhileRevalidate, CacheFirst } from 'workbox-strategies';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { clientsClaim } from 'workbox-core';
@@ -15,23 +15,24 @@ self.addEventListener('message', (event) => {
   }
 });
 
-// 1. Navigation fallback for Single Page App routing: try fresh index.html first when online, precache offline
-const navigationNetworkFirst = new NetworkFirst({
-  cacheName: 'chordician-navigation',
-  networkTimeoutSeconds: 3,
-  plugins: [
-    new CacheableResponsePlugin({
-      statuses: [200]
-    })
-  ]
-});
+// 1. Navigation fallback for Single Page App routing: always try fresh network HTML when online, precache when offline
+const navigationNetworkOnly = new NetworkOnly();
 const precacheHtmlFallback = createHandlerBoundToURL('/index.html');
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.delete('chordician-navigation').catch(() => {})
+  );
+});
 
 registerRoute(
   new NavigationRoute(
     async (params) => {
       try {
-        const response = await navigationNetworkFirst.handle(params);
+        const response = await Promise.race([
+          navigationNetworkOnly.handle(params),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('nav-timeout')), 4000))
+        ]);
         if (response && response.ok) {
           return response;
         }

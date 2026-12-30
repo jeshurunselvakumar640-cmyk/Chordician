@@ -31,51 +31,113 @@
     });
     (function () {
       var RETRY_KEY = 'chordician_boot_recover_at';
-      function tryRecover() {
+      var lastBootError = '';
+
+      function clearCachesAndReload(force) {
         try {
-          var root = document.getElementById('root');
-          if (root && root.childElementCount > 0) return;
           var last = Number(sessionStorage.getItem(RETRY_KEY) || '0');
-          if (Date.now() - last < 15000) return;
+          if (!force && Date.now() - last < 15000) return false;
           sessionStorage.setItem(RETRY_KEY, String(Date.now()));
-          var tasks = [];
-          if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+        } catch (e) {
+          if (!force) return false;
+        }
+        var tasks = [];
+        try {
+          if ('serviceWorker' in navigator && navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
             tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
               return Promise.all(regs.map(function (r) { return r.unregister(); }));
             }));
           }
+        } catch (e) {}
+        try {
           if (window.caches && caches.keys) {
             tasks.push(caches.keys().then(function (keys) {
               return Promise.all(keys.map(function (k) { return caches.delete(k); }));
             }));
           }
-          Promise.all(tasks).finally(function () {
-            window.location.reload();
-          });
+        } catch (e) {}
+        Promise.all(tasks).finally(function () {
+          window.location.reload();
+        });
+        return true;
+      }
+
+      function showBootFallback(detail) {
+        try {
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0) return;
+          var wrap = document.createElement('div');
+          wrap.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#080c14;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;text-align:center;box-sizing:border-box;';
+          var card = document.createElement('div');
+          card.style.cssText = 'max-width:420px;width:100%;background:#121a2d;border:1px solid rgba(255,255,255,0.12);border-radius:16px;padding:24px;';
+          var h = document.createElement('h2');
+          h.textContent = 'Unable to start Chordician';
+          h.style.cssText = 'margin:0 0 10px;font-size:1.2rem;';
+          var p = document.createElement('p');
+          p.textContent = detail || 'A cached file or network issue prevented the app from loading.';
+          p.style.cssText = 'margin:0 0 18px;font-size:0.9rem;color:#94a3b8;word-break:break-word;';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = 'Reset Cache & Reload';
+          btn.style.cssText = 'background:#6366f1;color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:600;font-size:0.95rem;cursor:pointer;';
+          btn.onclick = function () { clearCachesAndReload(true); };
+          card.appendChild(h);
+          card.appendChild(p);
+          card.appendChild(btn);
+          wrap.appendChild(card);
+          root.appendChild(wrap);
+        } catch (e) {}
+      }
+
+      function tryRecover(reasonText) {
+        if (reasonText && !lastBootError) lastBootError = reasonText;
+        try {
+          var root = document.getElementById('root');
+          if (root && root.childElementCount > 0) return;
+          if (!clearCachesAndReload(false)) {
+            showBootFallback(lastBootError);
+          }
         } catch (err) {}
       }
-      window.addEventListener('error', function (e) {
-        var target = e && e.target;
-        var src = (target && (target.src || target.href)) || '';
-        if (src && src.indexOf(window.location.origin + '/assets/') === 0) {
-          tryRecover();
-        }
-      }, true);
-      window.addEventListener('unhandledrejection', function (e) {
-        var reason = e && e.reason;
-        var msg = String((reason && (reason.message || reason)) || '');
-        if (/dynamically imported module|Importing a module script failed|ChunkLoadError/i.test(msg)) {
-          tryRecover();
-        }
-      });
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.addEventListener('controllerchange', function () {
-          var root = document.getElementById('root');
-          if (!root || root.childElementCount === 0) {
-            tryRecover();
+
+      try {
+        window.addEventListener('error', function (e) {
+          var target = e && e.target;
+          var src = (target && (target.src || target.href)) || '';
+          if (src && src.indexOf(window.location.origin + '/assets/') === 0) {
+            tryRecover('Failed to load asset: ' + src);
+          } else if (e && e.message) {
+            var root = document.getElementById('root');
+            if (!root || root.childElementCount === 0) {
+              tryRecover(e.message);
+            }
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (e) {
+          var reason = e && e.reason;
+          var msg = String((reason && (reason.message || reason)) || '');
+          if (/dynamically imported module|Importing a module script failed|ChunkLoadError/i.test(msg)) {
+            tryRecover(msg);
           }
         });
-      }
+
+        if ('serviceWorker' in navigator && navigator.serviceWorker) {
+          navigator.serviceWorker.addEventListener('controllerchange', function () {
+            var root = document.getElementById('root');
+            if (!root || root.childElementCount === 0) {
+              tryRecover('');
+            }
+          });
+        }
+
+        setTimeout(function () {
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount === 0) {
+            showBootFallback(lastBootError || 'App timed out before rendering. Tap below to reset cached files and reload.');
+          }
+        }, 8000);
+      } catch (e) {}
     })();
   </script>
 </head>
