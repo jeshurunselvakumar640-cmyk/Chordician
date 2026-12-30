@@ -98,23 +98,41 @@ export function ensureAuthReady() {
   if (authInitPromise) return authInitPromise;
 
   authInitPromise = new Promise((resolve) => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      unsubscribe();
-      if (user) {
-        resolve(user);
-      } else {
-        // Attempt anonymous sign-in if no user session exists
-        signInAnonymously(auth)
-          .then((cred) => resolve(cred.user))
-          .catch((err) => {
-            // If Anonymous Auth is not enabled in Firebase Console, resolve null gracefully
-            if (import.meta.env?.DEV) {
-              console.info('[Firebase Auth] Anonymous sign-in not active or disabled in console:', err.code);
-            }
-            resolve(null);
-          });
-      }
-    });
+    let settled = false;
+    const finish = (user) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(safetyTimer);
+      resolve(user);
+    };
+
+    const safetyTimer = setTimeout(() => {
+      finish(auth?.currentUser || null);
+    }, 2500);
+
+    try {
+      const unsubscribe = onAuthStateChanged(auth, (user) => {
+        try {
+          unsubscribe();
+        } catch {}
+        if (user) {
+          finish(user);
+        } else {
+          // Attempt anonymous sign-in if no user session exists
+          signInAnonymously(auth)
+            .then((cred) => finish(cred.user))
+            .catch((err) => {
+              // If Anonymous Auth is not enabled in Firebase Console, resolve null gracefully
+              if (import.meta.env?.DEV) {
+                console.info('[Firebase Auth] Anonymous sign-in not active or disabled in console:', err.code);
+              }
+              finish(null);
+            });
+        }
+      });
+    } catch {
+      finish(null);
+    }
   });
 
   return authInitPromise;

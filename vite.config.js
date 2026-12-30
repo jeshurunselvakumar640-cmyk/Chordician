@@ -144,7 +144,7 @@ export default defineConfig({
     port: 5173
   },
   build: {
-    target: 'esnext',
+    target: 'modules',
     cssCodeSplit: true,
     chunkSizeWarningLimit: 1200,
     rollupOptions: {

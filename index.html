@@ -23,12 +23,45 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap"
     rel="stylesheet">
-  <!-- Early PWA Install Prompt Capture -->
+  <!-- Early PWA Install Prompt Capture & Stale-Chunk Blank Screen Recovery -->
   <script>
     window.addEventListener('beforeinstallprompt', function (e) {
       e.preventDefault();
       window.__chordician_deferred_prompt = e;
     });
+    (function () {
+      var RETRY_KEY = 'chordician_boot_recover_at';
+      function tryRecover() {
+        try {
+          var root = document.getElementById('root');
+          if (root && root.childElementCount > 0) return;
+          var last = Number(sessionStorage.getItem(RETRY_KEY) || '0');
+          if (Date.now() - last < 15000) return;
+          sessionStorage.setItem(RETRY_KEY, String(Date.now()));
+          var tasks = [];
+          if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+            tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+              return Promise.all(regs.map(function (r) { return r.unregister(); }));
+            }));
+          }
+          if (window.caches && caches.keys) {
+            tasks.push(caches.keys().then(function (keys) {
+              return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+            }));
+          }
+          Promise.all(tasks).finally(function () {
+            window.location.reload();
+          });
+        } catch (err) {}
+      }
+      window.addEventListener('error', function (e) {
+        var target = e && e.target;
+        var src = target && (target.src || target.href) || '';
+        if (src && src.indexOf(window.location.origin + '/assets/') === 0) {
+          tryRecover();
+        }
+      }, true);
+    })();
   </script>
 </head>
 

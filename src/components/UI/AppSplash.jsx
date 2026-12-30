@@ -21,19 +21,32 @@ export default function AppSplash({ isReady = false }) {
   useEffect(() => {
     if (isUnmounted) return;
 
-    if (isReady) {
-      // Trigger exit animation
+    const triggerExit = () => {
       setIsExiting(true);
       try {
         sessionStorage.setItem('chordician_splash_shown', 'true');
       } catch {}
 
-      const exitTimer = setTimeout(() => {
+      return setTimeout(() => {
         setIsUnmounted(true);
       }, 320); // Matches --motion-duration-panel (300ms + margin)
+    };
 
+    if (isReady) {
+      const exitTimer = triggerExit();
       return () => clearTimeout(exitTimer);
     }
+
+    // Safety ceiling so slow/offline mobile auth or Firestore never traps the viewport behind splash
+    let exitTimer = null;
+    const safetyTimer = setTimeout(() => {
+      exitTimer = triggerExit();
+    }, 4500);
+
+    return () => {
+      clearTimeout(safetyTimer);
+      if (exitTimer) clearTimeout(exitTimer);
+    };
   }, [isReady, isUnmounted]);
 
   // If splash has completed its lifecycle, remove completely from DOM

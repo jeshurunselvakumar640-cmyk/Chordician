@@ -1,12 +1,11 @@
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
-import { NetworkOnly, StaleWhileRevalidate, CacheFirst } from 'workbox-strategies';
+import { NetworkOnly, NetworkFirst, StaleWhileRevalidate, CacheFirst } from 'workbox-strategies';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { clientsClaim } from 'workbox-core';
 
-// Handle SKIP_WAITING and clients claim for PWA
-self.skipWaiting();
+// Claim clients once active; wait for explicit SKIP_WAITING prompt before replacing an open session
 clientsClaim();
 
 self.addEventListener('message', (event) => {
@@ -15,16 +14,38 @@ self.addEventListener('message', (event) => {
   }
 });
 
-// 1. Workbox precaching for all static build assets
+// 1. Navigation fallback for Single Page App routing: try fresh index.html first when online, precache offline
+const navigationNetworkFirst = new NetworkFirst({
+  cacheName: 'chordician-navigation',
+  networkTimeoutSeconds: 3,
+  plugins: [
+    new CacheableResponsePlugin({
+      statuses: [200]
+    })
+  ]
+});
+const precacheHtmlFallback = createHandlerBoundToURL('/index.html');
+
+registerRoute(
+  new NavigationRoute(
+    async (params) => {
+      try {
+        const response = await navigationNetworkFirst.handle(params);
+        if (response && response.ok) {
+          return response;
+        }
+      } catch {}
+      return precacheHtmlFallback(params);
+    },
+    {
+      denylist: [/^\/api/]
+    }
+  )
+);
+
+// 2. Workbox precaching for all static build assets
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
-
-// 2. Navigation fallback for Single Page App routing
-registerRoute(
-  new NavigationRoute(createHandlerBoundToURL('/index.html'), {
-    denylist: [/^\/api/]
-  })
-);
 
 // 3. API & Backend endpoints: NetworkOnly (never cache dynamic server responses)
 registerRoute(/^\/api\/.*/i, new NetworkOnly());
