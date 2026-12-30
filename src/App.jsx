@@ -56,7 +56,8 @@ function AppContent() {
   const [userFavorites, setUserFavorites] = useState(() => {
     try {
       const raw = localStorage.getItem('chordician_user_favorites');
-      return raw ? JSON.parse(raw) : [];
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -65,7 +66,8 @@ function AppContent() {
   const [userLeadNotes, setUserLeadNotes] = useState(() => {
     try {
       const raw = localStorage.getItem('chordician_user_lead_notes');
-      return raw ? JSON.parse(raw) : [];
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -94,10 +96,11 @@ function AppContent() {
       showToast(res.error, 'error');
     } else {
       setFirestoreError(null);
-      let currentFavs = userFavoritesRef.current;
+      let currentFavs = Array.isArray(userFavoritesRef.current) ? userFavoritesRef.current : [];
       try {
         const raw = localStorage.getItem('chordician_user_favorites');
-        currentFavs = raw ? JSON.parse(raw) : userFavoritesRef.current;
+        const parsed = raw ? JSON.parse(raw) : currentFavs;
+        currentFavs = Array.isArray(parsed) ? parsed : [];
       } catch {}
       setSongs((res.data || []).map((s) => ({ ...s, favorite: currentFavs.includes(s.id) })));
     }

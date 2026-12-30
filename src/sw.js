@@ -5,7 +5,8 @@ import { ExpirationPlugin } from 'workbox-expiration';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { clientsClaim } from 'workbox-core';
 
-// Claim clients once active; wait for explicit SKIP_WAITING prompt before replacing an open session
+// Claim clients immediately so stuck stale Service Workers upgrade automatically
+self.skipWaiting();
 clientsClaim();
 
 self.addEventListener('message', (event) => {

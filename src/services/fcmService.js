@@ -309,40 +309,48 @@ export async function initNotificationOnboarding(user = null) {
 export function setupForegroundNotificationListener(onNotificationReceived) {
   if (typeof window === 'undefined' || !db) return () => {};
 
-  const unsubs = [];
+  let isDisposed = false;
+  const unsubs = [() => { isDisposed = true; }];
 
-  // 1. Firebase Messaging onMessage listener
-  try {
-    const messaging = getMessaging(app);
-    const unsubMsg = onMessage(messaging, (payload) => {
-      const title = payload.notification?.title || payload.data?.title || '🎵 Chordician';
-      const body = payload.notification?.body || payload.data?.body || 'A new song was added to the songbook!';
-      const songId = payload.data?.songId || null;
-      const url = payload.data?.url || (songId ? `/songs/${songId}` : '/songs');
-      const uploaderName = (payload.data?.createdByName || 'Jeshurun Selvakumar').replace(/\s*\([Oo]wner\)/g, '').trim();
+  // 1. Firebase Messaging onMessage listener (only when supported in this browser/protocol)
+  isMessagingSupported().then((supported) => {
+    if (!supported || isDisposed) return;
+    try {
+      const messaging = getMessaging(app);
+      const unsubMsg = onMessage(messaging, (payload) => {
+        const title = payload.notification?.title || payload.data?.title || '🎵 Chordician';
+        const body = payload.notification?.body || payload.data?.body || 'A new song was added to the songbook!';
+        const songId = payload.data?.songId || null;
+        const url = payload.data?.url || (songId ? `/songs/${songId}` : '/songs');
+        const uploaderName = (payload.data?.createdByName || 'Jeshurun Selvakumar').replace(/\s*\([Oo]wner\)/g, '').trim();
 
-      // Trigger native notification if permission is granted
-      if (Notification.permission === 'granted' && 'serviceWorker' in navigator) {
-        navigator.serviceWorker.ready.then((reg) => {
-          reg.showNotification(title, {
-            body,
-            icon: '/pwa-192x192.png',
-            badge: '/favicon.svg',
-            tag: songId ? `chordician-song-${songId}` : 'chordician-notification',
-            renotify: true,
-            data: { songId, url }
-          });
-        }).catch(() => {});
+        // Trigger native notification if permission is granted
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && 'serviceWorker' in navigator) {
+          navigator.serviceWorker.ready.then((reg) => {
+            reg.showNotification(title, {
+              body,
+              icon: '/pwa-192x192.png',
+              badge: '/favicon.svg',
+              tag: songId ? `chordician-song-${songId}` : 'chordician-notification',
+              renotify: true,
+              data: { songId, url }
+            });
+          }).catch(() => {});
+        }
+
+        if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+
+        if (typeof onNotificationReceived === 'function') {
+          onNotificationReceived({ title, body, songId, url, uploaderName });
+        }
+      });
+      if (isDisposed) {
+        unsubMsg();
+      } else {
+        unsubs.push(unsubMsg);
       }
-
-      if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
-
-      if (typeof onNotificationReceived === 'function') {
-        onNotificationReceived({ title, body, songId, url, uploaderName });
-      }
-    });
-    unsubs.push(unsubMsg);
-  } catch {}
+    } catch {}
+  }).catch(() => {});
 
   // 2. Real-time Firestore new song sync listener
   try {

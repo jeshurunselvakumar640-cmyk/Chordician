@@ -56,11 +56,26 @@
       }
       window.addEventListener('error', function (e) {
         var target = e && e.target;
-        var src = target && (target.src || target.href) || '';
+        var src = (target && (target.src || target.href)) || '';
         if (src && src.indexOf(window.location.origin + '/assets/') === 0) {
           tryRecover();
         }
       }, true);
+      window.addEventListener('unhandledrejection', function (e) {
+        var reason = e && e.reason;
+        var msg = String((reason && (reason.message || reason)) || '');
+        if (/dynamically imported module|Importing a module script failed|ChunkLoadError/i.test(msg)) {
+          tryRecover();
+        }
+      });
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount === 0) {
+            tryRecover();
+          }
+        });
+      }
     })();
   </script>
 </head>
