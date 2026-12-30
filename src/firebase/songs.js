@@ -9,6 +9,7 @@ import {
 import { db, auth, ensureAuthReady, firebaseConfig } from './config.js';
 import { transliterateSong } from '../transliteration/index.js';
 import { OWNER_EMAIL, OWNER_DEFAULT_NAME } from '../utils/authConstants.js';
+import { apiFetch } from '../utils/apiClient.js';
 import {
   getAllSongs as getOfflineAllSongs,
   getSong as getOfflineSong,
@@ -312,7 +313,7 @@ export async function addSong(songData) {
 
   try {
     const idToken = await currentUser.getIdToken();
-    const res = await fetch('/api/songs', {
+    const res = await apiFetch('/api/songs', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -348,7 +349,7 @@ export async function updateSong(id, songData) {
 
   try {
     const idToken = await currentUser.getIdToken();
-    const res = await fetch(`/api/songs/${encodeURIComponent(id)}`, {
+    const res = await apiFetch(`/api/songs/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -386,7 +387,7 @@ export async function deleteSong(id) {
 
   try {
     const idToken = await currentUser.getIdToken();
-    const res = await fetch(`/api/songs/${encodeURIComponent(id)}`, {
+    const res = await apiFetch(`/api/songs/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       headers: {
         'Authorization': `Bearer ${idToken}`

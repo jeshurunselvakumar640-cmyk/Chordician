@@ -1,4 +1,5 @@
 import React from "react";
+import { Link } from "react-router-dom";
 
 export default function TermsOfService() {
   return (
@@ -19,15 +20,15 @@ export default function TermsOfService() {
           lineHeight: 1.7,
         }}
       >
-        <a
-          href="/"
+        <Link
+          to="/"
           style={{
             color: "var(--color-primary)",
             textDecoration: "none",
           }}
         >
           ← Back to Chordician
-        </a>
+        </Link>
 
         <h1 style={{ marginTop: "30px", fontSize: "36px" }}>
           Terms of Service

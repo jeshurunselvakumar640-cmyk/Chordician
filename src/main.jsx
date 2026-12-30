@@ -2,14 +2,15 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
 import ErrorBoundary from './components/UI/ErrorBoundary.jsx';
+import { isDesktopTauriRuntime } from './utils/apiClient.js';
 import './index.css';
 
-// Clean up any stale Vite dev service worker in development so localhost HMR/assets never stall
-if (import.meta.env.DEV && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+// Clean up any service worker in Vite dev or inside Tauri desktop WebView2 so native assets never stall
+if ((import.meta.env.DEV || isDesktopTauriRuntime()) && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   navigator.serviceWorker.getRegistrations().then((registrations) => {
     registrations.forEach((reg) => {
       const scriptUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
-      if (scriptUrl.includes('dev-sw.js') || scriptUrl.includes('sw.js')) {
+      if (isDesktopTauriRuntime() || scriptUrl.includes('dev-sw.js') || scriptUrl.includes('sw.js')) {
         reg.unregister().catch(() => {});
       }
     });

@@ -9,6 +9,10 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import importUrlRouter from './routes/importUrl.js';
 import notificationsRouter from './routes/notifications.js';
 import songsRouter from './routes/songs.js';
+import userProfileRouter from './routes/userProfile.js';
+import communionRouter from './routes/communion.js';
+import { hasFirestoreAdmin, AUTH_PROJECT_ID, FIRESTORE_PROJECT_ID } from './services/firebaseAdmin.js';
+import { createRateLimiter, getClientIp } from './utils/rateLimiter.js';
 
 dotenv.config();
 
@@ -18,11 +22,28 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+const checkImageAnalysisRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 20 });
+const checkContactRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 10 });
 
-// Enable CORS for all incoming clients
-app.use(cors());
-app.use(express.json({ limit: '30mb' }));
-app.use(express.urlencoded({ extended: true, limit: '30mb' }));
+// Security response headers
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
+// Enable CORS (supports web origins and Tauri 2 desktop origins) & bound JSON payload size cleanly
+app.use(cors({
+  origin: true,
+  credentials: false,
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
+}));
+app.use(express.json({ limit: '6mb' }));
+app.use(express.urlencoded({ extended: true, limit: '6mb' }));
 
 // Vercel Serverless & Express route normalizer middleware
 app.use((req, res, next) => {
@@ -40,9 +61,15 @@ app.use((req, res, next) => {
   next();
 });
 
-// Register Song write routes
+// Register Song, User Profile, Communion & Notification routes
 app.use('/api/songs', songsRouter);
 app.use('/songs', songsRouter);
+
+app.use('/api/user-profile', userProfileRouter);
+app.use('/user-profile', userProfileRouter);
+
+app.use('/api/communion', communionRouter);
+app.use('/communion', communionRouter);
 
 // Register Notification routes
 app.use('/api/notifications', notificationsRouter);
@@ -225,7 +252,14 @@ function classifyGeminiError(err) {
       userMessage: 'Gemini API authentication failed (401 ACCOUNT_STATE_INVALID): the Google Cloud service account bound to GEMINI_API_KEY is deleted or disabled. Replace GEMINI_API_KEY with an active Google AI Studio API key.'
     };
   }
-  if (err?.stage === 'GEMINI_CONFIG' || status === 401 || /UNAUTHENTICATED|API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(msg)) {
+  if (/has been suspended|CONSUMER_SUSPENDED/i.test(msg) || status === 403 || /PERMISSION_DENIED/i.test(msg)) {
+    return {
+      httpStatus: 403,
+      code: 'GEMINI_PERMISSION_DENIED',
+      userMessage: 'Gemini API access denied (403 PERMISSION_DENIED): the Google Cloud project bound to GEMINI_API_KEY is suspended or lacks Generative Language API permission. Create a key under an active Google AI Studio / GCP project.'
+    };
+  }
+  if (err?.stage === 'GEMINI_CONFIG' || status === 401 || /UNAUTHENTICATED|API_KEY_INVALID|API key not valid/i.test(msg)) {
     return {
       httpStatus: 401,
       code: 'GEMINI_AUTH_ERROR',
@@ -318,7 +352,7 @@ async function analyzeChordSheetWithGemini(imageBuffer, mimeType) {
       lastError = err;
       const classified = classifyGeminiError(err);
       // Do not retry other models if API key or quota is rejecting the account itself
-      if (classified.httpStatus === 401 || classified.httpStatus === 429) {
+      if (classified.httpStatus === 401 || classified.httpStatus === 403 || classified.httpStatus === 429) {
         break;
       }
     }
@@ -358,7 +392,17 @@ function handleImageUploadMiddleware(req, res, next) {
   });
 }
 
-app.post(['/api/chordex/analyze', '/chordex/analyze'], handleImageUploadMiddleware, async (req, res) => {
+app.post(['/api/chordex/analyze', '/chordex/analyze'], (req, res, next) => {
+  if (!checkImageAnalysisRateLimit(getClientIp(req))) {
+    return res.status(429).json({
+      success: false,
+      stage: 'RATE_LIMIT',
+      code: 'RATE_LIMITED',
+      error: 'Too many image analysis requests. Please wait a moment and try again.'
+    });
+  }
+  return next();
+}, handleImageUploadMiddleware, async (req, res) => {
   console.log('[Chordex AI Diagnostic] Chordex request received');
   let stage = 'IMAGE_PROCESSING';
 
@@ -453,6 +497,13 @@ app.post(['/api/chordex/analyze', '/chordex/analyze'], handleImageUploadMiddlewa
 
 // Contact Us & Song Request EmailJS Endpoint
 app.post(['/api/contact', '/contact'], async (req, res) => {
+  if (!checkContactRateLimit(getClientIp(req))) {
+    return res.status(429).json({
+      success: false,
+      error: 'Too many contact requests. Please wait a moment and try again.'
+    });
+  }
+
   try {
     const {
       name,
@@ -463,23 +514,37 @@ app.post(['/api/contact', '/contact'], async (req, res) => {
       type = 'General'
     } = req.body || {};
 
+    const cleanName = typeof name === 'string' ? name.trim().slice(0, 100) : '';
+    const cleanEmail = typeof email === 'string' ? email.trim().slice(0, 160) : '';
+    const cleanSubject = typeof subject === 'string' ? subject.trim().slice(0, 180) : '';
+    const cleanMessage = typeof message === 'string' ? message.trim().slice(0, 3000) : '';
+    const cleanSongTitle = typeof songTitle === 'string' ? songTitle.trim().slice(0, 200) : '';
+    const cleanType = typeof type === 'string' ? type.trim().slice(0, 60) : 'General';
+
+    if (!cleanMessage && !cleanSongTitle) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please provide a message or song title.'
+      });
+    }
+
     const serviceId = process.env.EMAILJS_SERVICE_ID || 'service_ey70e17';
     const templateId = process.env.EMAILJS_TEMPLATE_ID || 'template_6tusrhc';
     const userId = process.env.EMAILJS_PUBLIC_KEY || process.env.EMAILJS_USER_ID || 'user_chordician';
     const accessToken = process.env.EMAILJS_PRIVATE_KEY || process.env.EMAILJS_ACCESS_TOKEN || undefined;
 
     const templateParams = {
-      from_name: name || 'Chordician User',
-      from_email: email || 'no-reply@chordician.app',
-      reply_to: email || undefined,
-      subject: subject || (songTitle ? `Song Request: ${songTitle}` : `Chordician ${type} Message`),
-      message: message || `User requested song: ${songTitle || 'N/A'}`,
-      song_title: songTitle || '',
-      request_type: type,
+      from_name: cleanName || 'Chordician User',
+      from_email: cleanEmail || 'no-reply@chordician.app',
+      reply_to: cleanEmail || undefined,
+      subject: cleanSubject || (cleanSongTitle ? `Song Request: ${cleanSongTitle}` : `Chordician ${cleanType} Message`),
+      message: cleanMessage || `User requested song: ${cleanSongTitle || 'N/A'}`,
+      song_title: cleanSongTitle,
+      request_type: cleanType,
       date_sent: new Date().toLocaleString()
     };
 
-    console.log(`[Contact Service] Sending message from "${templateParams.from_name}" (Type: ${type}, Song: "${songTitle || 'N/A'}")`);
+    console.log(`[Contact Service] Sending message from "${templateParams.from_name}" (Type: ${cleanType}, Song: "${cleanSongTitle || 'N/A'}")`);
 
     const payload = {
       service_id: serviceId,
@@ -533,6 +598,9 @@ app.get(['/api/health', '/health'], (req, res) => {
     hasApiKey: Boolean(getGeminiApiKey()),
     hasTavilyKey: Boolean(process.env.TAVILY_KEY && process.env.TAVILY_KEY.trim()),
     hasEmailService: true,
+    authProjectId: AUTH_PROJECT_ID,
+    firestoreProjectId: FIRESTORE_PROJECT_ID,
+    firestoreAdminConfigured: hasFirestoreAdmin(),
     timestamp: new Date().toISOString()
   });
 });

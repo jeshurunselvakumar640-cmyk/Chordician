@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
+import { isDesktopTauriRuntime } from '../utils/apiClient.js';
 
 const PWAContext = createContext({
   canInstall: false,
@@ -34,7 +35,9 @@ export function PWAProvider({ children }) {
       }
     },
     onRegisterError(error) {
-      console.warn('PWA service worker registration error:', error);
+      if (!isDesktopTauriRuntime()) {
+        console.warn('PWA service worker registration error:', error);
+      }
     }
   });
 
@@ -190,16 +193,17 @@ export function PWAProvider({ children }) {
     setNeedRefresh(false);
   }, [setOfflineReady, setNeedRefresh]);
 
-  const canInstall = Boolean(deferredPrompt && !isStandalone);
+  const inTauriDesktop = isDesktopTauriRuntime();
+  const canInstall = inTauriDesktop ? false : Boolean(deferredPrompt && !isStandalone);
 
   return (
     <PWAContext.Provider
       value={{
         canInstall,
-        isStandalone,
+        isStandalone: inTauriDesktop ? true : isStandalone,
         installApp,
-        needRefresh,
-        offlineReady,
+        needRefresh: inTauriDesktop ? false : needRefresh,
+        offlineReady: inTauriDesktop ? false : offlineReady,
         updateServiceWorker: handleUpdateServiceWorker,
         closePrompt,
         isOnline

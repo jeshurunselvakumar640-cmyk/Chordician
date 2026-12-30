@@ -251,4 +251,141 @@ describe('Key-Aware Lead Auto-Accidental System (v4.3)', () => {
     assert.equal(res.content, 'F# G4', 'Resolves f to F# without adding extra space because space already exists');
     assert.equal(res.cursorOffset, 1, 'Cursor shifts past # (len diff 1)');
   });
+
+  // =========================================================================
+  // AUTOMATIC OCTAVE NOTATION TESTS (Desktop Shift & Mobile Case)
+  // =========================================================================
+
+  it('23. Desktop: normal a-g (and CapsLock A-G without Shift) stays normal octave without apostrophe', () => {
+    const resLower = handleLeadInputChange('a', '', 1, 'C', false, {
+      highOctave: false,
+      mobileUpperToHighOctave: false,
+      insertedData: 'a'
+    });
+    assert.equal(resLower.content, 'A ');
+    assert.equal(resLower.cursorOffset, 1);
+
+    const resCapsNoShift = handleLeadInputChange('A', '', 1, 'C', false, {
+      highOctave: false,
+      mobileUpperToHighOctave: false,
+      insertedData: 'A'
+    });
+    assert.equal(resCapsNoShift.content, 'A ', 'CapsLock uppercase without Shift must remain normal octave');
+    assert.equal(resCapsNoShift.cursorOffset, 1);
+  });
+
+  it('24. Desktop: Shift + A-G inserts uppercase note followed by single apostrophe (A\', F#\', Bb\')', () => {
+    const resA = handleLeadInputChange('A', '', 1, 'C', false, {
+      highOctave: true,
+      insertedData: 'A'
+    });
+    assert.equal(resA.content, "A' ");
+    assert.equal(resA.cursorOffset, 2);
+
+    // D major: Shift + F -> F#'
+    const resF = handleLeadInputChange('D F', 'D ', 3, 'D', false, {
+      highOctave: true,
+      insertedData: 'F'
+    });
+    assert.equal(resF.content, "D F#' ");
+    assert.equal(resF.cursorOffset, 3);
+
+    // F major: Shift + B -> Bb'
+    const resB = handleLeadInputChange('F B', 'F ', 3, 'F', false, {
+      highOctave: true,
+      insertedData: 'B'
+    });
+    assert.equal(resB.content, "F Bb' ");
+    assert.equal(resB.cursorOffset, 3);
+  });
+
+  it('25. Mobile: lowercase a-g becomes uppercase A-G (normal octave) and uppercase A-G becomes A\'-G\' (higher octave)', () => {
+    const optsMobile = { highOctave: false, mobileUpperToHighOctave: true };
+
+    let text = '';
+    // Lowercase 'd' -> 'D '
+    let step = handleLeadInputChange(text + 'd', text, text.length + 1, 'D', false, { ...optsMobile, insertedData: 'd' });
+    text = step.content;
+    assert.equal(text, 'D ');
+
+    // Lowercase 'f' -> 'D F# '
+    step = handleLeadInputChange(text + 'f', text, text.length + 1, 'D', false, { ...optsMobile, insertedData: 'f' });
+    text = step.content;
+    assert.equal(text, 'D F# ');
+
+    // Uppercase 'A' -> 'D F# A\' '
+    step = handleLeadInputChange(text + 'A', text, text.length + 1, 'D', false, { ...optsMobile, insertedData: 'A' });
+    text = step.content;
+    assert.equal(text, "D F# A' ");
+
+    // Uppercase 'C' in D major -> 'D F# A\' C#\' '
+    step = handleLeadInputChange(text + 'C', text, text.length + 1, 'D', false, { ...optsMobile, insertedData: 'C' });
+    text = step.content;
+    assert.equal(text, "D F# A' C#' ");
+  });
+
+  it('26. Prevents duplicate apostrophes on repeated apostrophe or resolveLeadToken', () => {
+    const scaleC = getScaleNoteMap('C');
+    assert.equal(resolveLeadToken("A''", scaleC, { highOctave: true }), "A'");
+    assert.equal(resolveLeadToken("A'", scaleC, { highOctave: true }), "A'");
+
+    // Typing apostrophe right after existing A' at end of line
+    const resEnd = handleLeadInputChange("A''", "A'", 3, 'C', false, { insertedData: "'" });
+    assert.equal(resEnd.content, "A' ");
+    assert.equal(resEnd.cursorOffset, 0);
+
+    // Typing apostrophe before existing trailing space
+    const resSpace = handleLeadInputChange("A'' ", "A' ", 3, 'C', false, { insertedData: "'" });
+    assert.equal(resSpace.content, "A' ");
+    assert.equal(resSpace.cursorOffset, -1);
+  });
+
+  it('27. Preserves cursor mid-line, selection replacement, backspace, undo/redo, and paste immunity', () => {
+    // Mid-line Shift+F before ' G4' in D major
+    const midRes = handleLeadInputChange('F G4', ' G4', 1, 'D', false, {
+      highOctave: true,
+      insertedData: 'F'
+    });
+    assert.equal(midRes.content, "F#' G4");
+    assert.equal(midRes.cursorOffset, 2);
+
+    // Replacing multi-char selection 'D E ' with Shift+A (length shrinks but selectionReplaced is true)
+    const selRes = handleLeadInputChange('A', 'D E F ', 1, 'C', false, {
+      highOctave: true,
+      insertedData: 'A',
+      selectionReplaced: true
+    });
+    assert.equal(selRes.content, "A' ");
+    assert.equal(selRes.cursorOffset, 2);
+
+    // Backspace/deletion leaves content as-is
+    const delRes = handleLeadInputChange("A'", "A' ", 2, 'C', false, {
+      inputType: 'deleteContentBackward'
+    });
+    assert.equal(delRes.content, "A'");
+    assert.equal(delRes.cursorOffset, 0);
+
+    // Undo/Redo preserves history state untouched
+    const undoRes = handleLeadInputChange('D E', "D E F#' ", 3, 'D', false, {
+      inputType: 'historyUndo'
+    });
+    assert.equal(undoRes.content, 'D E');
+    assert.equal(undoRes.cursorOffset, 0);
+
+    const redoRes = handleLeadInputChange("D E F#' ", 'D E', 8, 'D', false, {
+      inputType: 'historyRedo',
+      highOctave: true
+    });
+    assert.equal(redoRes.content, "D E F#' ");
+    assert.equal(redoRes.cursorOffset, 0);
+
+    // Paste immunity: pasted uppercase A G B never gains apostrophes
+    const pasteRes = handleLeadInputChange('A G B', '', 5, 'C', true, {
+      highOctave: true,
+      mobileUpperToHighOctave: true,
+      insertedData: 'A G B'
+    });
+    assert.equal(pasteRes.content, 'A G B');
+    assert.equal(pasteRes.cursorOffset, 0);
+  });
 });

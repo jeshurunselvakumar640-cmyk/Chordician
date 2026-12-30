@@ -4,8 +4,9 @@
  * reordering, setlist navigation, and global real-time synchronization across all accounts.
  */
 
-import { doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { db, auth } from '../firebase/config.js';
+import { apiFetch } from '../utils/apiClient.js';
 
 const STORAGE_KEY = 'chordician_communion_songs';
 const EVENT_NAME = 'chordician:communion-updated';
@@ -47,28 +48,35 @@ export function getCommunionData() {
 }
 
 /**
- * Pushes updated Communion setlist to the global shared document (/communion/default).
+ * Pushes updated Communion setlist to the global shared document (/communion/default) via backend.
  *
  * @param {Object} communionData
  */
 export async function pushGlobalCommunionToCloud(communionData = null) {
   const currentUser = auth?.currentUser;
-  if (!currentUser || !db || _isApplyingRemoteCommunion) return;
+  if (!currentUser || currentUser.isAnonymous || _isApplyingRemoteCommunion) return;
 
   const data = communionData || getCommunionData();
   try {
-    const communionRef = doc(db, 'communion', 'default');
-    await setDoc(
-      communionRef,
-      {
+    const idToken = typeof currentUser.getIdToken === 'function' ? await currentUser.getIdToken() : null;
+    if (!idToken) return;
+
+    const res = await apiFetch('/api/communion', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
         songIds: Array.isArray(data.songIds) ? data.songIds : [],
         notes: data.notes || '',
-        updatedAt: data.updatedAt || new Date().toISOString(),
-        updatedByUid: currentUser.uid || null,
-        updatedByName: currentUser.displayName || null
-      },
-      { merge: true }
-    );
+        updatedAt: data.updatedAt || new Date().toISOString()
+      })
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      console.warn('[Communion Service] pushGlobalCommunionToCloud notice:', errJson.error || `HTTP ${res.status}`);
+    }
   } catch (err) {
     console.warn('[Communion Service] pushGlobalCommunionToCloud notice:', err.message);
   }
@@ -106,6 +114,34 @@ export function saveCommunionData(data) {
  * @returns {Function} Unsubscribe cleanup function
  */
 export function initGlobalCommunionSync() {
+  apiFetch('/api/communion')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((json) => {
+      const remoteData = json?.data;
+      if (remoteData && Array.isArray(remoteData.songIds)) {
+        _isApplyingRemoteCommunion = true;
+        try {
+          const localData = getCommunionData();
+          const remoteTime = remoteData.updatedAt ? new Date(remoteData.updatedAt).getTime() : 0;
+          const localTime = localData.updatedAt ? new Date(localData.updatedAt).getTime() : 0;
+          if (remoteTime >= localTime || localData.songIds.length === 0) {
+            const merged = {
+              songIds: remoteData.songIds || [],
+              notes: remoteData.notes || '',
+              updatedAt: remoteData.updatedAt || new Date().toISOString()
+            };
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: merged }));
+            }
+          }
+        } finally {
+          _isApplyingRemoteCommunion = false;
+        }
+      }
+    })
+    .catch(() => {});
+
   if (!db) return () => {};
 
   if (_activeCommunionUnsub) {

@@ -20,6 +20,21 @@ function devHtmlProxyPlugin() {
             return;
           }
 
+          const parsedTarget = new URL(targetUrl);
+          const host = parsedTarget.hostname.toLowerCase();
+          if (
+            !['http:', 'https:'].includes(parsedTarget.protocol) ||
+            host === 'localhost' ||
+            host === '0.0.0.0' ||
+            /^127\.|^10\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+            host === '::1'
+          ) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: 'Invalid or blocked target URL' }));
+            return;
+          }
+
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 12000);
 
@@ -52,6 +67,7 @@ function devHtmlProxyPlugin() {
 
 // https://vite.dev/config/
 export default defineConfig({
+  clearScreen: false,
   plugins: [
     react(),
     devHtmlProxyPlugin(),
@@ -104,8 +120,12 @@ export default defineConfig({
   server: {
     host: '0.0.0.0', // Listen on all network interfaces for reliable mobile access
     port: 5173,
+    strictPort: true,
     open: false,
     cors: true,
+    watch: {
+      ignored: ['**/src-tauri/target/**', '**/src-tauri/gen/**']
+    },
     hmr: {
       overlay: false // Prevent full-screen red error modals on mobile when reconnecting after sleep
     },

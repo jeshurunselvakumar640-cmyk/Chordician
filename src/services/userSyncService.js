@@ -1,6 +1,6 @@
-import { doc, getDoc, setDoc, updateDoc, onSnapshot } from 'firebase/firestore';
-import { db, auth } from '../firebase/config.js';
+import { auth } from '../firebase/config.js';
 import { getThisSundayData, getUpcomingSunday } from './thisSundayService.js';
+import { apiFetch } from '../utils/apiClient.js';
 import {
   getStoredViewMode,
   setStoredViewMode,
@@ -93,62 +93,67 @@ let _leadNotesPushQueue = Promise.resolve();
 let _prefsPushQueue = Promise.resolve();
 
 
+async function pushUserDataPatchToServer(currentUser, targetUid, patchPayload, contextName) {
+  if (!currentUser || currentUser.isAnonymous || typeof currentUser.getIdToken !== 'function') return;
+  try {
+    const idToken = await currentUser.getIdToken();
+    if (!idToken || (_activeSyncUid && _activeSyncUid !== targetUid)) return;
+
+    const res = await apiFetch('/api/user-profile/data', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${idToken}`
+      },
+      body: JSON.stringify(patchPayload)
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      console.warn(`[UserSync] ${contextName} notice:`, json.error || `HTTP ${res.status}`);
+    }
+  } catch (err) {
+    console.warn(`[UserSync] ${contextName} notice:`, err?.message || err);
+  }
+}
+
 /**
- * Pushes updated "This Sunday" setlist to Firestore (/users/{uid}.thisSunday).
- *
- * @param {Object|null} user
- * @param {Object} thisSundayData
+ * Pushes updated "This Sunday" setlist to Firestore (/users/{uid}.thisSunday) via backend.
  */
 export async function pushThisSundayToCloud(user = null, thisSundayData = null) {
   const currentUser = user || auth?.currentUser;
-  if (!currentUser || !currentUser.uid || !db || _isApplyingRemoteSnapshot || !_isInitialHydrationComplete) return;
+  if (!currentUser || !currentUser.uid || currentUser.isAnonymous || _isApplyingRemoteSnapshot || !_isInitialHydrationComplete) return;
 
   const targetUid = currentUser.uid;
   if (_activeSyncUid && _activeSyncUid !== targetUid) return;
 
   _sundayPushQueue = _sundayPushQueue.then(async () => {
     if (_activeSyncUid !== targetUid || !_isInitialHydrationComplete) return;
-
     const data = thisSundayData || getThisSundayData();
-    try {
-      const userRef = doc(db, 'users', targetUid);
-      await setDoc(
-        userRef,
-        {
-          thisSunday: {
-            serviceDate: data.serviceDate || '',
-            songIds: Array.isArray(data.songIds) ? data.songIds : [],
-            notes: data.notes || '',
-            updatedAt: data.updatedAt || new Date().toISOString()
-          },
-          updatedAt: new Date().toISOString()
-        },
-        { merge: true }
-      );
-    } catch (err) {
-      console.warn('[UserSync] pushThisSundayToCloud notice:', err.message);
-    }
+    await pushUserDataPatchToServer(currentUser, targetUid, {
+      thisSunday: {
+        serviceDate: data.serviceDate || '',
+        songIds: Array.isArray(data.songIds) ? data.songIds : [],
+        notes: data.notes || '',
+        updatedAt: data.updatedAt || new Date().toISOString()
+      }
+    }, 'pushThisSundayToCloud');
   }).catch(() => {});
 
   return _sundayPushQueue;
 }
 
 /**
- * Pushes custom notes array to Firestore (/users/{uid}.customNotes).
- *
- * @param {Object|null} user
- * @param {Array} customNotesList
+ * Pushes custom notes array to Firestore (/users/{uid}.customNotes) via backend.
  */
 export async function pushCustomNotesToCloud(user = null, customNotesList = null) {
   const currentUser = user || auth?.currentUser;
-  if (!currentUser || !currentUser.uid || !db || _isApplyingRemoteSnapshot || !_isInitialHydrationComplete) return;
+  if (!currentUser || !currentUser.uid || currentUser.isAnonymous || _isApplyingRemoteSnapshot || !_isInitialHydrationComplete) return;
 
   const targetUid = currentUser.uid;
   if (_activeSyncUid && _activeSyncUid !== targetUid) return;
 
   _notesPushQueue = _notesPushQueue.then(async () => {
     if (_activeSyncUid !== targetUid || !_isInitialHydrationComplete) return;
-
     let notes = customNotesList;
     if (!notes) {
       try {
@@ -158,42 +163,26 @@ export async function pushCustomNotesToCloud(user = null, customNotesList = null
         notes = [];
       }
     }
-
-    try {
-      const userRef = doc(db, 'users', targetUid);
-      await setDoc(
-        userRef,
-        {
-          customNotes: Array.isArray(notes) ? notes : [],
-          updatedAt: new Date().toISOString()
-        },
-        { merge: true }
-      );
-    } catch (err) {
-      console.warn('[UserSync] pushCustomNotesToCloud notice:', err.message);
-    }
+    await pushUserDataPatchToServer(currentUser, targetUid, {
+      customNotes: Array.isArray(notes) ? notes : []
+    }, 'pushCustomNotesToCloud');
   }).catch(() => {});
 
   return _notesPushQueue;
 }
 
 /**
- * Pushes favorites song IDs array to Firestore (/users/{uid}.favorites).
- * Serialized to ensure rapid toggles (Favorite -> Unfavorite -> Favorite) always converge to latest state.
- *
- * @param {Object|null} user
- * @param {Array} favoriteSongIds
+ * Pushes favorites song IDs array to Firestore (/users/{uid}.favorites) via backend.
  */
 export async function pushFavoritesToCloud(user = null, favoriteSongIds = null) {
   const currentUser = user || auth?.currentUser;
-  if (!currentUser || !currentUser.uid || !db || _isApplyingRemoteSnapshot || !_isInitialHydrationComplete) return;
+  if (!currentUser || !currentUser.uid || currentUser.isAnonymous || _isApplyingRemoteSnapshot || !_isInitialHydrationComplete) return;
 
   const targetUid = currentUser.uid;
   if (_activeSyncUid && _activeSyncUid !== targetUid) return;
 
   _favoritesPushQueue = _favoritesPushQueue.then(async () => {
     if (_activeSyncUid !== targetUid || !_isInitialHydrationComplete) return;
-
     let favorites = favoriteSongIds;
     if (!favorites) {
       try {
@@ -203,42 +192,26 @@ export async function pushFavoritesToCloud(user = null, favoriteSongIds = null) 
         favorites = [];
       }
     }
-
-    try {
-      const userRef = doc(db, 'users', targetUid);
-      await setDoc(
-        userRef,
-        {
-          favorites: Array.isArray(favorites) ? favorites : [],
-          updatedAt: new Date().toISOString()
-        },
-        { merge: true }
-      );
-    } catch (err) {
-      console.warn('[UserSync] pushFavoritesToCloud notice:', err.message);
-    }
+    await pushUserDataPatchToServer(currentUser, targetUid, {
+      favorites: Array.isArray(favorites) ? favorites : []
+    }, 'pushFavoritesToCloud');
   }).catch(() => {});
 
   return _favoritesPushQueue;
 }
 
 /**
- * Pushes Lead Notes song IDs array to Firestore (/users/{uid}.leadNotes).
- * Serialized to ensure rapid toggles (Add -> Remove -> Add) always converge to latest state.
- *
- * @param {Object|null} user
- * @param {Array} leadNoteSongIds
+ * Pushes Lead Notes song IDs array to Firestore (/users/{uid}.leadNotes) via backend.
  */
 export async function pushLeadNotesToCloud(user = null, leadNoteSongIds = null) {
   const currentUser = user || auth?.currentUser;
-  if (!currentUser || !currentUser.uid || !db || _isApplyingRemoteSnapshot || !_isInitialHydrationComplete) return;
+  if (!currentUser || !currentUser.uid || currentUser.isAnonymous || _isApplyingRemoteSnapshot || !_isInitialHydrationComplete) return;
 
   const targetUid = currentUser.uid;
   if (_activeSyncUid && _activeSyncUid !== targetUid) return;
 
   _leadNotesPushQueue = _leadNotesPushQueue.then(async () => {
     if (_activeSyncUid !== targetUid || !_isInitialHydrationComplete) return;
-
     let leadNotes = leadNoteSongIds;
     if (!leadNotes) {
       try {
@@ -248,60 +221,34 @@ export async function pushLeadNotesToCloud(user = null, leadNoteSongIds = null) 
         leadNotes = [];
       }
     }
-
-    try {
-      const userRef = doc(db, 'users', targetUid);
-      await setDoc(
-        userRef,
-        {
-          leadNotes: Array.isArray(leadNotes) ? leadNotes : [],
-          updatedAt: new Date().toISOString()
-        },
-        { merge: true }
-      );
-    } catch (err) {
-      console.warn('[UserSync] pushLeadNotesToCloud notice:', err.message);
-    }
+    await pushUserDataPatchToServer(currentUser, targetUid, {
+      leadNotes: Array.isArray(leadNotes) ? leadNotes : []
+    }, 'pushLeadNotesToCloud');
   }).catch(() => {});
 
   return _leadNotesPushQueue;
 }
 
 /**
- * Pushes user preferences to Firestore (/users/{uid}.preferences).
- *
- * @param {Object|null} user
- * @param {Object} prefs
+ * Pushes user preferences to Firestore (/users/{uid}.preferences) via backend.
  */
 export async function pushPreferencesToCloud(user = null, prefs = null) {
   const currentUser = user || auth?.currentUser;
-  if (!currentUser || !currentUser.uid || !db || _isApplyingRemoteSnapshot || !_isInitialHydrationComplete) return;
+  if (!currentUser || !currentUser.uid || currentUser.isAnonymous || _isApplyingRemoteSnapshot || !_isInitialHydrationComplete) return;
 
   const targetUid = currentUser.uid;
   if (_activeSyncUid && _activeSyncUid !== targetUid) return;
 
   _prefsPushQueue = _prefsPushQueue.then(async () => {
     if (_activeSyncUid !== targetUid || !_isInitialHydrationComplete) return;
-
     const currentPrefs = prefs || {
       viewMode: getStoredViewMode(),
       theme: getStoredTheme(),
       desktopMode: getStoredDesktopMode()
     };
-
-    try {
-      const userRef = doc(db, 'users', targetUid);
-      await setDoc(
-        userRef,
-        {
-          preferences: currentPrefs,
-          updatedAt: new Date().toISOString()
-        },
-        { merge: true }
-      );
-    } catch (err) {
-      console.warn('[UserSync] pushPreferencesToCloud notice:', err.message);
-    }
+    await pushUserDataPatchToServer(currentUser, targetUid, {
+      preferences: currentPrefs
+    }, 'pushPreferencesToCloud');
   }).catch(() => {});
 
   return _prefsPushQueue;
@@ -479,9 +426,8 @@ export function applyRemoteUserDataToLocal(remoteData, uid = null) {
  * @returns {Function} Unsubscribe cleanup function
  */
 export function initUserProfileSync(user) {
-  if (!user || !user.uid || !db) return () => {};
+  if (!user || !user.uid || user.isAnonymous) return () => {};
 
-  // Clean up any existing listener from previous user/session
   if (_activeSnapshotUnsub) {
     try {
       _activeSnapshotUnsub();
@@ -491,30 +437,64 @@ export function initUserProfileSync(user) {
 
   _activeSyncUid = user.uid;
   _isInitialHydrationComplete = false;
+  let disposed = false;
 
-  try {
-    const userRef = doc(db, 'users', user.uid);
-    const unsub = onSnapshot(
-      userRef,
-      (docSnap) => {
-        if (!docSnap.exists()) {
-          _isInitialHydrationComplete = true;
-          return;
-        }
-        const data = docSnap.data();
-        applyRemoteUserDataToLocal(data, user.uid);
-      },
-      (err) => {
-        console.warn('[UserSync] Realtime profile sync notice:', err.message);
+  const fetchAndApplyRemoteProfile = async () => {
+    if (disposed || _activeSyncUid !== user.uid) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      _isInitialHydrationComplete = true;
+      return;
+    }
+
+    try {
+      const idToken = typeof user.getIdToken === 'function' ? await user.getIdToken() : null;
+      if (!idToken || disposed || _activeSyncUid !== user.uid) {
+        _isInitialHydrationComplete = true;
+        return;
+      }
+
+      const res = await apiFetch('/api/user-profile', {
+        method: 'GET',
+        headers: { 'Authorization': `Bearer ${idToken}` }
+      });
+      if (!res.ok) {
+        _isInitialHydrationComplete = true;
+        return;
+      }
+
+      const json = await res.json().catch(() => ({}));
+      if (disposed || _activeSyncUid !== user.uid) return;
+
+      if (json.success && json.profile) {
+        applyRemoteUserDataToLocal(json.profile, user.uid);
+      } else {
         _isInitialHydrationComplete = true;
       }
-    );
+    } catch (err) {
+      console.warn('[UserSync] Profile sync fetch notice:', err?.message || err);
+      _isInitialHydrationComplete = true;
+    }
+  };
 
-    _activeSnapshotUnsub = unsub;
-    return unsub;
-  } catch (err) {
-    console.warn('[UserSync] initUserProfileSync exception:', err.message);
-    _isInitialHydrationComplete = true;
-    return () => {};
+  fetchAndApplyRemoteProfile();
+
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      fetchAndApplyRemoteProfile();
+    }
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
   }
+
+  const unsub = () => {
+    disposed = true;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+  };
+
+  _activeSnapshotUnsub = unsub;
+  return unsub;
 }

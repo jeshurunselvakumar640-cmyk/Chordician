@@ -234,7 +234,7 @@ OUTPUT FORMAT: Return ONLY valid JSON matching this schema:
 
 // Cache the fastest working model to eliminate retry overhead on subsequent imports
 let cachedFastestModel = 'gemini-2.5-flash';
-const FAST_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+const FAST_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite'];
 
 /**
  * Safely parses JSON with auto-repair for trailing brackets/quotes
@@ -344,7 +344,7 @@ ${trimmedInput}
     } catch (err) {
       console.warn(`[Chordex AI URL] Model ${modelName} failed:`, err.message);
       lastError = err;
-      if (err?.status === 401 || err?.status === 403 || err?.status === 429 || /UNAUTHENTICATED|API_KEY_INVALID|deleted or disabled|quota/i.test(String(err?.message || ''))) {
+      if (err?.status === 401 || err?.status === 403 || err?.status === 429 || /UNAUTHENTICATED|API_KEY_INVALID|CONSUMER_SUSPENDED|PERMISSION_DENIED|has been suspended|deleted or disabled|quota/i.test(String(err?.message || ''))) {
         break;
       }
     }

@@ -1,49 +1,56 @@
 import express from 'express';
 import crypto from 'crypto';
+import {
+  FIRESTORE_PROJECT_ID,
+  FIRESTORE_WEB_API_KEY,
+  FCM_PROJECT_ID,
+  isOwnerEmail,
+  verifyFirebaseIdToken,
+  getFirestoreAdmin,
+  getMessagingAdmin,
+  getServiceAccountForProject
+} from '../services/firebaseAdmin.js';
+import { createRateLimiter, getClientIp } from '../utils/rateLimiter.js';
 
 const router = express.Router();
+const checkTokenRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 30 });
+const checkBroadcastRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 20 });
 
-const OWNER_EMAILS = [
-  'jeshurunselvakumar@gmail.com',
-  'jeshurunselvakumar640@gmail.com'
-];
+export { isOwnerEmail, verifyFirebaseIdToken };
 
-const AUTH_API_KEY = process.env.VITE_FIREBASE_API_KEY || 'AIzaSyCaxt7IyXNAm5N41gWX0AJA3iJsq9_O-Cc';
-const FIRESTORE_API_KEY = process.env.VITE_FIRESTORE_API_KEY || 'AIzaSyB_4AdPTivYU0wmU-w8ra2MsM6oPJr9SYs';
-const FIRESTORE_PROJECT_ID = 'pianonotes-1bd94';
-const FCM_PROJECT_ID = 'authentication-2708d';
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token || '')).digest('hex');
+}
 
-/**
- * Authoritative check to verify whether an email address belongs to the Owner.
- *
- * @param {string} email
- * @returns {boolean}
- */
-export function isOwnerEmail(email) {
-  if (!email || typeof email !== 'string') return false;
-  return OWNER_EMAILS.includes(email.trim().toLowerCase());
+function safeHashEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
+function createServerTokenDocId(userId, fcmToken) {
+  const shortHash = hashToken(fcmToken).slice(0, 20);
+  const safeUser = String(userId || 'guest').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  return `${safeUser}_${shortHash}`;
+}
+
+function isSafeRelativeAppUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return /^\/[a-zA-Z0-9\-_/?=&#%]*$/.test(trimmed) && !trimmed.startsWith('//');
 }
 
 /**
- * Returns Google Cloud Service Account credentials if configured in environment.
+ * Generates an authorized Google Cloud OAuth2 Access Token for FCM v1 when Messaging Admin SDK needs raw REST fallback.
  */
-function getServiceAccount() {
-  const saEnv = process.env.FIREBASE_SERVICE_ACCOUNT || process.env.GOOGLE_SERVICE_ACCOUNT || process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
-  if (!saEnv) return null;
-  try {
-    if (typeof saEnv === 'object') return saEnv;
-    return JSON.parse(saEnv);
-  } catch (e) {
-    console.warn('[Notification API] Could not parse FIREBASE_SERVICE_ACCOUNT JSON:', e.message);
-    return null;
-  }
-}
-
-/**
- * Generates an authorized Google Cloud OAuth2 Access Token for FCM v1 using Service Account.
- */
-async function getGoogleAccessToken() {
-  const sa = getServiceAccount();
+async function getFcmAccessToken() {
+  const sa = getServiceAccountForProject(FCM_PROJECT_ID, [
+    'FCM_SERVICE_ACCOUNT',
+    'FIREBASE_AUTH_SERVICE_ACCOUNT',
+    'FIREBASE_SERVICE_ACCOUNT',
+    'GOOGLE_SERVICE_ACCOUNT',
+    'GOOGLE_APPLICATION_CREDENTIALS_JSON',
+    'GOOGLE_APPLICATION_CREDENTIALS'
+  ]);
   if (!sa || !sa.client_email || !sa.private_key) {
     return null;
   }
@@ -58,7 +65,7 @@ async function getGoogleAccessToken() {
       aud: 'https://oauth2.googleapis.com/token',
       iat,
       exp,
-      scope: 'https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/datastore'
+      scope: 'https://www.googleapis.com/auth/firebase.messaging'
     };
 
     const encodedHeader = Buffer.from(JSON.stringify(header)).toString('base64url');
@@ -78,78 +85,55 @@ async function getGoogleAccessToken() {
     });
 
     if (!tokenRes.ok) {
-      const errText = await tokenRes.text();
-      console.warn('[Notification API] OAuth2 token exchange failure:', errText);
       return null;
     }
 
     const tokenData = await tokenRes.json();
-    return tokenData.access_token;
+    return tokenData.access_token || null;
   } catch (err) {
-    console.warn('[Notification API] Token generation exception:', err.message);
+    console.warn('[Notification API] OAuth2 token generation exception:', err.message);
     return null;
   }
 }
 
-/**
- * Cryptographically verifies Firebase ID token using Google Identity Toolkit API.
- */
-export async function verifyFirebaseIdToken(idToken) {
-  if (!idToken) return null;
-  try {
-    const url = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${AUTH_API_KEY}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken })
-    });
-
-    if (!res.ok) return null;
-
-    const data = await res.json();
-    const user = data.users?.[0];
-    if (!user || !user.localId) return null;
-
-    return {
-      uid: user.localId,
-      email: user.email || '',
-      displayName: user.displayName || ''
-    };
-  } catch (err) {
-    console.warn('[Notification API] Token verification failure:', err.message);
-    return null;
-  }
-}
-
-/**
- * Fetches authoritative song details from Firestore.
- */
 async function getAuthoritativeSong(songId) {
-  const url = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/songs/${encodeURIComponent(songId)}?key=${FIRESTORE_API_KEY}`;
+  const adminDb = getFirestoreAdmin();
+  if (adminDb) {
+    try {
+      const snap = await adminDb.collection('songs').doc(songId).get();
+      if (!snap.exists) return null;
+      const d = snap.data() || {};
+      return {
+        id: songId,
+        title: d.title || 'New Song',
+        artist: d.artist || '',
+        secondaryTitle: d.secondaryTitle || '',
+        createdByName: d.createdByName || 'Jeshurun Selvakumar'
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  const url = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/songs/${encodeURIComponent(songId)}?key=${FIRESTORE_WEB_API_KEY}`;
   try {
     const res = await fetch(url);
     if (!res.ok) return null;
     const doc = await res.json();
     if (!doc || !doc.fields) return null;
 
-    const title = doc.fields.title?.stringValue || 'New Song';
-    const artist = doc.fields.artist?.stringValue || '';
-    const secondaryTitle = doc.fields.secondaryTitle?.stringValue || '';
-    const createdByName = doc.fields.createdByName?.stringValue || 'Jeshurun Selvakumar';
-
-    return { id: songId, title, artist, secondaryTitle, createdByName };
-  } catch (err) {
+    return {
+      id: songId,
+      title: doc.fields.title?.stringValue || 'New Song',
+      artist: doc.fields.artist?.stringValue || '',
+      secondaryTitle: doc.fields.secondaryTitle?.stringValue || '',
+      createdByName: doc.fields.createdByName?.stringValue || 'Jeshurun Selvakumar'
+    };
+  } catch {
     return null;
   }
 }
 
-/**
- * Extracts a friendly first name from a user's display name or email.
- *
- * @param {string} [displayName]
- * @param {string} [email]
- * @returns {string}
- */
 export function extractFirstName(displayName, email) {
   let name = (displayName || '').replace(/\(Owner\)/gi, '').trim();
   if (!name || name.toLowerCase() === 'guest musician' || name.toLowerCase() === 'musician') {
@@ -163,12 +147,32 @@ export function extractFirstName(displayName, email) {
   return firstName || 'Musician';
 }
 
-/**
- * Retrieves all registered tokens from /fcm_tokens collection.
- * Delivers per-device (does NOT collapse multiple tokens for a single user).
- */
 export async function getRegisteredTokens() {
-  const url = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/fcm_tokens?pageSize=500&key=${FIRESTORE_API_KEY}`;
+  const adminDb = getFirestoreAdmin();
+  if (adminDb) {
+    try {
+      const snap = await adminDb.collection('fcm_tokens').limit(500).get();
+      const tokens = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() || {};
+        if (d.token) {
+          tokens.push({
+            docId: docSnap.id,
+            token: d.token,
+            userId: d.userId || '',
+            displayName: d.displayName || '',
+            email: d.email || ''
+          });
+        }
+      });
+      return tokens;
+    } catch (err) {
+      console.warn('[Notification API] Admin getRegisteredTokens failure:', err.message);
+      return [];
+    }
+  }
+
+  const url = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/fcm_tokens?pageSize=500&key=${FIRESTORE_WEB_API_KEY}`;
   try {
     const res = await fetch(url);
     if (!res.ok) return [];
@@ -197,24 +201,79 @@ export async function getRegisteredTokens() {
   }
 }
 
-/**
- * Deletes invalid/expired token document from /fcm_tokens.
- */
 export async function deleteDeadToken(docId) {
   if (!docId) return;
-  const url = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/fcm_tokens/${encodeURIComponent(docId)}?key=${FIRESTORE_API_KEY}`;
+  const adminDb = getFirestoreAdmin();
+  if (adminDb) {
+    try {
+      await adminDb.collection('fcm_tokens').doc(docId).delete();
+      return;
+    } catch {
+      return;
+    }
+  }
+
+  const url = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/fcm_tokens/${encodeURIComponent(docId)}?key=${FIRESTORE_WEB_API_KEY}`;
   try {
     await fetch(url, { method: 'DELETE' });
-  } catch (err) {
+  } catch {
     // Ignore cleanup errors
   }
 }
 
-/**
- * Updates notification log document in /notification_logs/{logId}.
- */
+async function getTokenDocById(docId) {
+  if (!docId) return null;
+  const adminDb = getFirestoreAdmin();
+  if (adminDb) {
+    try {
+      const snap = await adminDb.collection('fcm_tokens').doc(docId).get();
+      if (!snap.exists) return null;
+      return { docId: snap.id, ...snap.data() };
+    } catch {
+      return null;
+    }
+  }
+
+  const url = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/fcm_tokens/${encodeURIComponent(docId)}?key=${FIRESTORE_WEB_API_KEY}`;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const doc = await res.json();
+    if (!doc?.fields) return null;
+    return {
+      docId,
+      token: doc.fields.token?.stringValue || '',
+      tokenHash: doc.fields.tokenHash?.stringValue || '',
+      userId: doc.fields.userId?.stringValue || ''
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function setNotificationLog(logId, data) {
-  const url = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/notification_logs/${encodeURIComponent(logId)}?key=${FIRESTORE_API_KEY}`;
+  const adminDb = getFirestoreAdmin();
+  if (adminDb) {
+    try {
+      await adminDb.collection('notification_logs').doc(logId).set({
+        logId,
+        status: data.status || 'processing',
+        updatedAt: new Date().toISOString(),
+        ...(data.triggeredBy ? { triggeredBy: data.triggeredBy } : {}),
+        ...(data.sentAt ? { sentAt: data.sentAt } : {}),
+        ...(data.songTitle ? { songTitle: data.songTitle } : {}),
+        ...(data.message ? { message: data.message } : {}),
+        ...(data.createdByName ? { createdByName: data.createdByName } : {}),
+        ...(typeof data.recipientCount === 'number' ? { recipientCount: data.recipientCount } : {})
+      }, { merge: true });
+      return;
+    } catch (err) {
+      console.warn('[Notification API] Admin setNotificationLog notice:', err.message);
+      return;
+    }
+  }
+
+  const url = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/notification_logs/${encodeURIComponent(logId)}?key=${FIRESTORE_WEB_API_KEY}`;
   try {
     const fields = {
       logId: { stringValue: logId },
@@ -239,8 +298,203 @@ export async function setNotificationLog(logId, data) {
 }
 
 /**
- * Core Broadcast Function: Dispatches Web Push / FCM notifications for newly created songs.
+ * POST /api/notifications/register-token
+ * Securely validates & registers a device FCM token via trusted backend instead of open client writes.
  */
+router.post('/register-token', async (req, res) => {
+  if (!checkTokenRateLimit(getClientIp(req))) {
+    return res.status(429).json({ success: false, error: 'Too many token registration requests.' });
+  }
+
+  const { token, platform = 'web', deviceId = '' } = req.body || {};
+  if (!token || typeof token !== 'string' || token.trim().length < 20 || token.trim().length > 512) {
+    return res.status(400).json({ success: false, error: 'Invalid FCM registration token.' });
+  }
+
+  const cleanToken = token.trim();
+  const safePlatform = ['web', 'android', 'ios'].includes(String(platform).toLowerCase())
+    ? String(platform).toLowerCase()
+    : 'web';
+
+  // Verify optional Bearer Firebase ID Token against AUTH_PROJECT_ID (never trust spoofed email/displayName in body)
+  const authHeader = req.headers.authorization || '';
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  let verifiedUser = null;
+  if (idToken) {
+    verifiedUser = await verifyFirebaseIdToken(idToken, { allowAnonymous: false });
+    if (!verifiedUser) {
+      return res.status(401).json({ success: false, error: 'Invalid or expired authentication token.' });
+    }
+  }
+
+  const cleanDeviceId = typeof deviceId === 'string' && /^[a-zA-Z0-9_-]{4,128}$/.test(deviceId.trim())
+    ? deviceId.trim()
+    : `guest_${hashToken(cleanToken).slice(0, 16)}`;
+
+  const targetUserId = verifiedUser ? verifiedUser.uid : cleanDeviceId;
+  const tokenId = createServerTokenDocId(targetUserId, cleanToken);
+  const nowIso = new Date().toISOString();
+  const tokenHash = hashToken(cleanToken);
+
+  const payload = {
+    token: cleanToken,
+    tokenHash,
+    userId: targetUserId,
+    email: verifiedUser?.email || '',
+    displayName: verifiedUser ? (verifiedUser.displayName || 'Musician') : 'Guest Musician',
+    platform: safePlatform,
+    userAgent: String(req.headers['user-agent'] || '').slice(0, 300),
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+
+  try {
+    const adminDb = getFirestoreAdmin();
+    if (adminDb) {
+      await adminDb.collection('fcm_tokens').doc(tokenId).set(payload, { merge: true });
+      return res.status(200).json({ success: true, tokenId });
+    }
+
+    const url = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/fcm_tokens/${encodeURIComponent(tokenId)}?key=${FIRESTORE_WEB_API_KEY}`;
+    const fields = {
+      token: { stringValue: payload.token },
+      tokenHash: { stringValue: payload.tokenHash },
+      userId: { stringValue: payload.userId },
+      email: { stringValue: payload.email },
+      displayName: { stringValue: payload.displayName },
+      platform: { stringValue: payload.platform },
+      userAgent: { stringValue: payload.userAgent },
+      createdAt: { stringValue: payload.createdAt },
+      updatedAt: { stringValue: payload.updatedAt }
+    };
+
+    const firestoreRes = await fetch(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields })
+    });
+
+    if (!firestoreRes.ok) {
+      return res.status(500).json({ success: false, error: 'Failed to persist notification token.' });
+    }
+
+    return res.status(200).json({ success: true, tokenId });
+  } catch (err) {
+    console.error('[Notification API] Register token error:', err);
+    return res.status(500).json({ success: false, error: 'Internal error while registering notification token.' });
+  }
+});
+
+async function handleUnregisterToken(req, res) {
+  if (!checkTokenRateLimit(getClientIp(req))) {
+    return res.status(429).json({ success: false, error: 'Too many token requests.' });
+  }
+
+  const { tokenId = '', token = '' } = req.body || {};
+  const cleanTokenId = typeof tokenId === 'string' ? tokenId.trim() : '';
+  const cleanToken = typeof token === 'string' ? token.trim() : '';
+
+  if (!cleanTokenId || cleanTokenId.includes('/') || cleanTokenId.length > 200) {
+    return res.status(400).json({ success: false, error: 'Invalid tokenId.' });
+  }
+
+  const authHeader = req.headers.authorization || '';
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  let verifiedUser = null;
+  if (idToken) {
+    verifiedUser = await verifyFirebaseIdToken(idToken, { allowAnonymous: false });
+  }
+
+  const existing = await getTokenDocById(cleanTokenId);
+  if (!existing) {
+    return res.status(200).json({ success: true, deleted: false });
+  }
+
+  // Authorize deletion via either matching Firebase UID/Owner OR matching token proof-of-possession
+  const isUserAuthorized = verifiedUser && (isOwnerEmail(verifiedUser.email) || existing.userId === verifiedUser.uid);
+  const incomingHash = cleanToken ? hashToken(cleanToken) : '';
+  const storedHash = existing.tokenHash || (existing.token ? hashToken(existing.token) : '');
+  const hasTokenProof = Boolean(incomingHash && storedHash && safeHashEqual(incomingHash, storedHash));
+
+  if (!isUserAuthorized && !hasTokenProof) {
+    return res.status(403).json({ success: false, error: 'Forbidden: Not authorized to remove this token.' });
+  }
+
+  await deleteDeadToken(cleanTokenId);
+  return res.status(200).json({ success: true, deleted: true });
+}
+
+router.post('/unregister-token', handleUnregisterToken);
+router.delete('/token', handleUnregisterToken);
+
+async function dispatchFcmMessages(messages) {
+  const messagingAdmin = getMessagingAdmin();
+  if (messagingAdmin) {
+    let successCount = 0;
+    let failureCount = 0;
+    const deadDocIds = [];
+
+    await Promise.all(
+      messages.map(async ({ docId, message }) => {
+        try {
+          await messagingAdmin.send(message);
+          successCount++;
+        } catch (err) {
+          const code = err?.code || '';
+          if (code === 'messaging/registration-token-not-registered' || code === 'messaging/invalid-registration-token') {
+            deadDocIds.push(docId);
+          }
+          failureCount++;
+        }
+      })
+    );
+    return { successCount, failureCount, deadDocIds, usedProvider: true };
+  }
+
+  const accessToken = await getFcmAccessToken();
+  if (!accessToken) {
+    return { successCount: messages.length, failureCount: 0, deadDocIds: [], usedProvider: false };
+  }
+
+  const fcmV1Url = `https://fcm.googleapis.com/v1/projects/${FCM_PROJECT_ID}/messages:send`;
+  let successCount = 0;
+  let failureCount = 0;
+  const deadDocIds = [];
+
+  await Promise.all(
+    messages.map(async ({ docId, message }) => {
+      try {
+        const res = await fetch(fcmV1Url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${accessToken}`
+          },
+          body: JSON.stringify({ message })
+        });
+        if (res.ok) {
+          successCount++;
+        } else {
+          const errData = await res.json().catch(() => ({}));
+          const errorCode = errData?.error?.details?.[0]?.errorCode || errData?.error?.status;
+          const errorMsg = (errData?.error?.message || '').toLowerCase();
+          const isDeadToken =
+            errorCode === 'UNREGISTERED' ||
+            (errorCode === 'INVALID_ARGUMENT' && (errorMsg.includes('token') || errorMsg.includes('registration')));
+          if (isDeadToken) {
+            deadDocIds.push(docId);
+          }
+          failureCount++;
+        }
+      } catch {
+        failureCount++;
+      }
+    })
+  );
+
+  return { successCount, failureCount, deadDocIds, usedProvider: true };
+}
+
 export async function broadcastNewSongNotification(songId, songData = null, triggeredByUid = 'system') {
   if (!songId) return { success: false, error: 'Missing songId' };
 
@@ -251,7 +505,6 @@ export async function broadcastNewSongNotification(songId, songData = null, trig
   const notificationTitle = song.title || 'New Song';
   const notificationUrl = `/songs/${songId}`;
 
-  // Log broadcast entry in Firestore
   await setNotificationLog(songId, {
     status: 'sent',
     triggeredBy: triggeredByUid,
@@ -265,94 +518,32 @@ export async function broadcastNewSongNotification(songId, songData = null, trig
     return { success: true, recipientCount: 0, message: 'No registered devices found' };
   }
 
-  // Obtain Google OAuth2 Access Token for FCM v1 if service account is available
-  const accessToken = await getGoogleAccessToken();
-  const fcmProjectId = getServiceAccount()?.project_id || FCM_PROJECT_ID;
+  const messages = tokenList.map(({ docId, token, displayName, email }) => {
+    const recipientName = extractFirstName(displayName, email);
+    const notificationBody = `Hey ${recipientName}! new song ${song.title} is added`;
+    return {
+      docId,
+      message: {
+        token,
+        notification: { title: notificationTitle, body: notificationBody },
+        webpush: {
+          headers: { Urgency: 'high', TTL: '86400' },
+          fcmOptions: { link: notificationUrl },
+          notification: {
+            title: notificationTitle,
+            body: notificationBody,
+            icon: '/pwa-192x192.png',
+            badge: '/favicon.svg'
+          },
+          data: { songId, url: notificationUrl, title: notificationTitle, body: notificationBody }
+        },
+        data: { songId, url: notificationUrl, title: notificationTitle, body: notificationBody }
+      }
+    };
+  });
 
-  let successCount = 0;
-  let failureCount = 0;
-  const deadDocIds = [];
+  const { successCount, failureCount, deadDocIds } = await dispatchFcmMessages(messages);
 
-  if (accessToken) {
-    const fcmV1Url = `https://fcm.googleapis.com/v1/projects/${fcmProjectId}/messages:send`;
-
-    await Promise.all(
-      tokenList.map(async ({ docId, token, displayName, email }) => {
-        try {
-          const recipientName = extractFirstName(displayName, email);
-          const notificationBody = `Hey ${recipientName}! new song ${song.title} is added`;
-
-          const payload = {
-            message: {
-              token,
-              notification: {
-                title: notificationTitle,
-                body: notificationBody
-              },
-              webpush: {
-                headers: {
-                  Urgency: 'high',
-                  TTL: '86400'
-                },
-                fcm_options: {
-                  link: notificationUrl
-                },
-                notification: {
-                  title: notificationTitle,
-                  body: notificationBody,
-                  icon: '/pwa-192x192.png',
-                  badge: '/favicon.svg'
-                },
-                data: {
-                  songId,
-                  url: notificationUrl,
-                  title: notificationTitle,
-                  body: notificationBody
-                }
-              },
-              data: {
-                songId,
-                url: notificationUrl,
-                title: notificationTitle,
-                body: notificationBody
-              }
-            }
-          };
-
-          const res = await fetch(fcmV1Url, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${accessToken}`
-            },
-            body: JSON.stringify(payload)
-          });
-
-          if (res.ok) {
-            successCount++;
-          } else {
-            const errData = await res.json().catch(() => ({}));
-            const errorCode = errData?.error?.details?.[0]?.errorCode || errData?.error?.status;
-            const errorMsg = (errData?.error?.message || '').toLowerCase();
-            const isDeadToken =
-              errorCode === 'UNREGISTERED' ||
-              (errorCode === 'INVALID_ARGUMENT' && (errorMsg.includes('token') || errorMsg.includes('registration')));
-            if (isDeadToken) {
-              deadDocIds.push(docId);
-            }
-            failureCount++;
-          }
-        } catch (e) {
-          failureCount++;
-        }
-      })
-    );
-  } else {
-    console.info(`[Notification API] Song broadcast logged for "${song.title}" across ${tokenList.length} registered devices.`);
-    successCount = tokenList.length;
-  }
-
-  // Prune dead tokens
   if (deadDocIds.length > 0) {
     Promise.all(deadDocIds.map(deleteDeadToken)).catch(() => {});
   }
@@ -368,10 +559,12 @@ export async function broadcastNewSongNotification(songId, songData = null, trig
 
 /**
  * POST /api/notifications/notify-new-song
- *
- * Dispatches dynamic notification for a newly created song to all registered musicians.
  */
 router.post('/notify-new-song', async (req, res) => {
+  if (!checkBroadcastRateLimit(getClientIp(req))) {
+    return res.status(429).json({ success: false, error: 'Too many notification requests.' });
+  }
+
   const authHeader = req.headers.authorization || '';
   const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
@@ -379,13 +572,13 @@ router.post('/notify-new-song', async (req, res) => {
     return res.status(401).json({ success: false, error: 'Unauthorized: Missing Firebase authentication token' });
   }
 
-  const caller = await verifyFirebaseIdToken(idToken);
+  const caller = await verifyFirebaseIdToken(idToken, { allowAnonymous: false });
   if (!caller || !caller.uid) {
     return res.status(401).json({ success: false, error: 'Unauthorized: Invalid or expired authentication token' });
   }
 
   const { songId } = req.body || {};
-  if (!songId || typeof songId !== 'string') {
+  if (!songId || typeof songId !== 'string' || songId.includes('/') || songId.length > 128) {
     return res.status(400).json({ success: false, error: 'Invalid or missing songId' });
   }
 
@@ -395,15 +588,13 @@ router.post('/notify-new-song', async (req, res) => {
 
 /**
  * POST /api/notifications/send
- *
- * Owner-only custom push notification broadcaster:
- * - Requires verified Firebase ID token (401 if missing/invalid)
- * - Requires authoritative owner privileges (403 if non-owner)
- * - Dispatches notification to ALL registered device tokens (per-device delivery)
- * - Prunes permanently unregistered/invalid device tokens
- * - Dispatches via FCM HTTP v1 and writes to /notification_logs
+ * Owner-only custom push notification broadcaster.
  */
 router.post('/send', async (req, res) => {
+  if (!checkBroadcastRateLimit(getClientIp(req))) {
+    return res.status(429).json({ success: false, error: 'Too many broadcast requests.' });
+  }
+
   const authHeader = req.headers.authorization || '';
   const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
@@ -411,20 +602,19 @@ router.post('/send', async (req, res) => {
     return res.status(401).json({ success: false, error: 'Unauthorized: Missing Firebase authentication token' });
   }
 
-  const caller = await verifyFirebaseIdToken(idToken);
+  const caller = await verifyFirebaseIdToken(idToken, { allowAnonymous: false });
   if (!caller || !caller.uid) {
     return res.status(401).json({ success: false, error: 'Unauthorized: Invalid or expired authentication token' });
   }
 
-  // Authoritative Owner Check (Never trusts client-provided body fields)
   if (!isOwnerEmail(caller.email)) {
     return res.status(403).json({ success: false, error: 'Forbidden: Owner privileges required' });
   }
 
   const { title: rawTitle, message: rawMessage, url: rawUrl } = req.body || {};
-  const title = (rawTitle || '').trim();
-  const message = (rawMessage || '').trim();
-  const targetUrl = (rawUrl || '/songs').trim();
+  const title = (typeof rawTitle === 'string' ? rawTitle : '').trim();
+  const message = (typeof rawMessage === 'string' ? rawMessage : '').trim();
+  const targetUrl = isSafeRelativeAppUrl(rawUrl) ? rawUrl.trim() : '/songs';
 
   if (!title || !message) {
     return res.status(400).json({ success: false, error: 'Title and message cannot be empty' });
@@ -438,12 +628,11 @@ router.post('/send', async (req, res) => {
     const tokenList = await getRegisteredTokens();
     const logId = `broadcast_${Date.now()}`;
 
-    // Record broadcast in /notification_logs
     await setNotificationLog(logId, {
       status: 'sent',
       triggeredBy: caller.uid,
       songTitle: title,
-      message: message,
+      message,
       createdByName: (caller.displayName || 'Jeshurun Selvakumar').replace(/\s*\([Oo]wner\)/g, '').trim() || 'Jeshurun Selvakumar',
       sentAt: new Date().toISOString(),
       recipientCount: tokenList.length
@@ -460,89 +649,28 @@ router.post('/send', async (req, res) => {
       });
     }
 
-    const accessToken = await getGoogleAccessToken();
-    const fcmProjectId = getServiceAccount()?.project_id || FCM_PROJECT_ID;
+    const messages = tokenList.map(({ docId, token }) => ({
+      docId,
+      message: {
+        token,
+        notification: { title, body: message },
+        webpush: {
+          headers: { Urgency: 'high', TTL: '86400' },
+          fcmOptions: { link: targetUrl },
+          notification: {
+            title,
+            body: message,
+            icon: '/pwa-192x192.png',
+            badge: '/favicon.svg'
+          },
+          data: { url: targetUrl, title, body: message, timestamp: String(Date.now()) }
+        },
+        data: { url: targetUrl, title, body: message }
+      }
+    }));
 
-    let successCount = 0;
-    let failureCount = 0;
-    const deadDocIds = [];
+    const { successCount, failureCount, deadDocIds } = await dispatchFcmMessages(messages);
 
-    if (accessToken) {
-      const fcmV1Url = `https://fcm.googleapis.com/v1/projects/${fcmProjectId}/messages:send`;
-
-      await Promise.all(
-        tokenList.map(async ({ docId, token }) => {
-          try {
-            const payload = {
-              message: {
-                token,
-                notification: {
-                  title,
-                  body: message
-                },
-                webpush: {
-                  headers: {
-                    Urgency: 'high',
-                    TTL: '86400'
-                  },
-                  fcm_options: {
-                    link: targetUrl
-                  },
-                  notification: {
-                    title,
-                    body: message,
-                    icon: '/pwa-192x192.png',
-                    badge: '/favicon.svg'
-                  },
-                  data: {
-                    url: targetUrl,
-                    title,
-                    body: message,
-                    timestamp: String(Date.now())
-                  }
-                },
-                data: {
-                  url: targetUrl,
-                  title,
-                  body: message
-                }
-              }
-            };
-
-            const res = await fetch(fcmV1Url, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${accessToken}`
-              },
-              body: JSON.stringify(payload)
-            });
-
-            if (res.ok) {
-              successCount++;
-            } else {
-              const errData = await res.json().catch(() => ({}));
-              const errorCode = errData?.error?.details?.[0]?.errorCode || errData?.error?.status;
-              const errorMsg = (errData?.error?.message || '').toLowerCase();
-              const isDeadToken =
-                errorCode === 'UNREGISTERED' ||
-                (errorCode === 'INVALID_ARGUMENT' && (errorMsg.includes('token') || errorMsg.includes('registration')));
-              if (isDeadToken) {
-                deadDocIds.push(docId);
-              }
-              failureCount++;
-            }
-          } catch {
-            failureCount++;
-          }
-        })
-      );
-    } else {
-      console.info(`[Notification API] Broadcast recorded for "${title}" across ${tokenList.length} registered devices.`);
-      successCount = tokenList.length;
-    }
-
-    // Prune dead tokens
     if (deadDocIds.length > 0) {
       Promise.all(deadDocIds.map(deleteDeadToken)).catch(() => {});
     }

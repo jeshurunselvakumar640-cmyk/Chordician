@@ -39,6 +39,8 @@ export default function SongRowEditor({
   const [showHelper, setShowHelper] = useState(false);
   const [showInsertMenu, setShowInsertMenu] = useState(false);
   const isPastingRef = React.useRef(false);
+  const lastLeadKeyRef = React.useRef(null);
+  const selectionReplacedRef = React.useRef(false);
 
   // Parse all chords present in this row if it's a chords row
   const chordsInLine = useMemo(() => {
@@ -75,19 +77,79 @@ export default function SongRowEditor({
     isPastingRef.current = true;
   };
 
+  const handleLeadKeyDown = (e) => {
+    if (row.type === 'lead') {
+      const target = e.target;
+      selectionReplacedRef.current =
+        typeof target.selectionStart === 'number' &&
+        typeof target.selectionEnd === 'number' &&
+        target.selectionEnd > target.selectionStart;
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        lastLeadKeyRef.current = {
+          key: e.key,
+          shiftKey: Boolean(e.shiftKey),
+          time: Date.now()
+        };
+      } else {
+        lastLeadKeyRef.current = null;
+      }
+    }
+    onKeyDown?.(e, index);
+  };
+
+  const handleLeadBeforeInput = (e) => {
+    if (row.type !== 'lead') return;
+    const target = e.target;
+    selectionReplacedRef.current =
+      typeof target.selectionStart === 'number' &&
+      typeof target.selectionEnd === 'number' &&
+      target.selectionEnd > target.selectionStart;
+  };
+
   const handleContentChange = (e) => {
     const rawValue = e.target.value;
-    const isPaste = isPastingRef.current || (e.nativeEvent && e.nativeEvent.inputType === 'insertFromPaste');
+    const inputType = e.nativeEvent?.inputType || '';
+    const insertedData = typeof e.nativeEvent?.data === 'string' ? e.nativeEvent.data : '';
+    const isPaste = isPastingRef.current || inputType === 'insertFromPaste';
     isPastingRef.current = false;
+
+    const selectionReplaced = selectionReplacedRef.current;
+    selectionReplacedRef.current = false;
+
+    const recentKey = lastLeadKeyRef.current;
+    lastLeadKeyRef.current = null;
 
     if (row.type === 'lead' && smartLead && selectedKey && !isPaste) {
       const cursor = e.target.selectionStart;
+      const isCoarsePointer =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(pointer: coarse)').matches;
+
+      const hasPhysicalLetterKey =
+        recentKey &&
+        Date.now() - recentKey.time < 500 &&
+        /^[a-zA-Z]$/.test(recentKey.key);
+
+      // Desktop physical keyboard: Shift+A-G -> high octave ('), CapsLock without Shift -> normal octave
+      // Mobile virtual keyboard (coarse pointer or Unidentified/Process key): lowercase -> normal, uppercase -> high octave
+      const highOctave = !isCoarsePointer && hasPhysicalLetterKey ? Boolean(recentKey.shiftKey) : false;
+      const mobileUpperToHighOctave = isCoarsePointer || !hasPhysicalLetterKey;
+
       const { content: transformed, cursorOffset } = handleLeadInputChange(
         rawValue,
         row.content || '',
         cursor,
         selectedKey,
-        isPaste
+        isPaste,
+        {
+          highOctave,
+          mobileUpperToHighOctave,
+          inputType,
+          insertedData,
+          selectionReplaced
+        }
       );
 
       onChange({
@@ -269,11 +331,12 @@ export default function SongRowEditor({
         className={`form-input editor-row-input ${isMono ? 'font-mono-input' : ''}`}
         value={row.content || ''}
         onChange={handleContentChange}
+        onBeforeInput={handleLeadBeforeInput}
         onPaste={handlePaste}
-        onKeyDown={(e) => onKeyDown?.(e, index)}
+        onKeyDown={handleLeadKeyDown}
         placeholder={getPlaceholder()}
         aria-label={`${row.type} content`}
-        autoCapitalize={row.type === 'lead' ? 'none' : undefined}
+        autoCapitalize={row.type === 'lead' ? 'off' : undefined}
         autoCorrect={row.type === 'lead' ? 'off' : undefined}
         spellCheck={row.type === 'lead' ? false : undefined}
         autoComplete={row.type === 'lead' ? 'off' : undefined}

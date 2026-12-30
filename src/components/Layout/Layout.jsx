@@ -25,7 +25,8 @@ export default function Layout({
 service cloud.firestore {
   match /databases/{database}/documents {
     match /songs/{songId} {
-      allow read, write: if true;
+      allow read: if true;
+      allow create, update, delete: if false;
     }
   }
 }`;

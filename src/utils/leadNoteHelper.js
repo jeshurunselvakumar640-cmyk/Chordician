@@ -40,18 +40,37 @@ export function getScaleNoteMap(selectedKey) {
  * @param {Record<string, string>} scaleMap - mapping from getScaleNoteMap
  * @returns {string}
  */
-export function resolveLeadToken(token, scaleMap) {
+/**
+ * Resolves a single typed note token against the song's key scale map.
+ * - Preserves explicit accidentals (e.g. "F#", "Bb", "c#", "B4", "A'")
+ * - Applies scale mapping to bare natural letters (e.g. "F" -> "F#" in D major)
+ * - Cleans duplicate accidentals ("F##" -> "F#", "Bbb" -> "Bb") and duplicate apostrophes ("A''" -> "A'")
+ * - Optionally marks the note as higher octave with a single trailing apostrophe ("A'")
+ *
+ * @param {string} token - The single note token (e.g. "f", "F", "f#", "G4", "A'")
+ * @param {Object.<string, string>} scaleMap - Map returned by getScaleNoteMap
+ * @param {{ highOctave?: boolean }} [options]
+ * @returns {string} The resolved token
+ */
+export function resolveLeadToken(token, scaleMap, options = {}) {
   if (!token || typeof token !== 'string' || !scaleMap) return token;
 
-  // Clean duplicate accidentals if user redundantly types accidental after auto-accidental
-  const cleanToken = token.replace(/##+|♯♯+/g, '#').replace(/bb+|♭♭+/g, 'b');
+  // Clean duplicate accidentals and duplicate apostrophes
+  const cleanToken = token
+    .replace(/##+|♯♯+/g, '#')
+    .replace(/bb+|♭♭+/g, 'b')
+    .replace(/''+/g, "'");
 
-  const match = cleanToken.match(/^([A-Ga-g])([#b♯♭]?)([0-8]?)$/);
+  const match = cleanToken.match(/^([A-Ga-g])([#b♯♭]?)(['0-8]?)$/);
   if (!match) return cleanToken;
 
   const base = match[1].toUpperCase();
   const accidental = match[2];
-  const octave = match[3] || '';
+  let octave = match[3] || '';
+
+  if (options.highOctave && !/^[0-8]$/.test(octave)) {
+    octave = "'";
+  }
 
   // 1. Explicit accidental already present -> preserve verbatim
   if (accidental) {
@@ -69,38 +88,53 @@ export function resolveLeadToken(token, scaleMap) {
 }
 
 /**
- * Helper to check if a token is a valid musical note token (A-G with optional accidental & octave digit).
+ * Helper to check if a token is a valid musical note token (A-G with optional accidental & octave marker ' or 0-8).
  */
 function isLeadNoteToken(token) {
   if (!token || typeof token !== 'string') return false;
-  const clean = token.replace(/##+|♯♯+/g, '#').replace(/bb+|♭♭+/g, 'b');
-  return /^([A-Ga-g])([#b♯♭]?)([0-8]?)$/.test(clean);
+  const clean = token
+    .replace(/##+|♯♯+/g, '#')
+    .replace(/bb+|♭♭+/g, 'b')
+    .replace(/''+/g, "'");
+  return /^([A-Ga-g])([#b♯♭]?)(['0-8]?)$/.test(clean);
 }
 
 /**
  * Transforms only the active note token at the cursor position during manual typing.
  *
  * Invariants:
- * - Only operates on manual keyboard entry (never on paste or import).
+ * - Only operates on manual keyboard entry (never on paste, undo/redo, or import).
  * - Only modifies the active token at the cursor without reprocessing earlier/later notes.
  * - Deletion/Backspace leaves notes as-is without re-sharpening/re-flattening.
  * - Automatically appends exactly one trailing space after each normalized note when followed by no space.
  * - Manually typed spaces are preserved verbatim.
+ * - Supports automatic higher-octave apostrophe notation (Shift+A-G on desktop, uppercase A-G on mobile).
  *
  * @param {string} newValue - The new raw string from input onChange
  * @param {string} prevValue - The previous string before onChange
  * @param {number} cursorPosition - The current selectionStart in input
  * @param {string} selectedKey - The active song key (e.g. "D", "Fm")
  * @param {boolean} [isPaste=false] - Whether this change was caused by a paste
+ * @param {Object} [options] - Optional input metadata for octave & undo/selection handling
+ * @param {boolean} [options.highOctave=false] - Explicit higher-octave trigger (e.g. Desktop Shift+A-G)
+ * @param {boolean} [options.mobileUpperToHighOctave=false] - Mobile keyboard rule: lowercase=normal, uppercase=higher octave
+ * @param {string} [options.inputType=''] - Native InputEvent.inputType
+ * @param {string} [options.insertedData=''] - Newly inserted character(s) from InputEvent.data
+ * @param {boolean} [options.selectionReplaced=false] - Whether typing replaced a non-empty text selection
  * @returns {{ content: string, cursorOffset: number }}
  */
-export function handleLeadInputChange(newValue, prevValue, cursorPosition, selectedKey, isPaste = false) {
+export function handleLeadInputChange(newValue, prevValue, cursorPosition, selectedKey, isPaste = false, options = {}) {
   if (!selectedKey || isPaste || typeof newValue !== 'string') {
     return { content: newValue, cursorOffset: 0 };
   }
 
-  // If deletion occurred (length decreased), do not auto-expand accidentals
-  if (prevValue && newValue.length < prevValue.length) {
+  const inputType = options.inputType || '';
+  if (inputType === 'historyUndo' || inputType === 'historyRedo' || inputType.startsWith('delete')) {
+    return { content: newValue, cursorOffset: 0 };
+  }
+
+  // If deletion occurred (length decreased and not replacing a selection), do not auto-expand
+  if (!options.selectionReplaced && prevValue && newValue.length < prevValue.length) {
     return { content: newValue, cursorOffset: 0 };
   }
 
@@ -133,7 +167,15 @@ export function handleLeadInputChange(newValue, prevValue, cursorPosition, selec
     return { content: newValue, cursorOffset: 0 };
   }
 
-  const resolvedToken = resolveLeadToken(fullToken, scaleMap);
+  // Determine whether this manual entry should produce a higher-octave apostrophe (')
+  const typedChar = typeof options.insertedData === 'string' && options.insertedData.length > 0
+    ? options.insertedData
+    : (pos > 0 ? newValue[pos - 1] : '');
+  const effectiveHighOctave = Boolean(options.highOctave) || (
+    Boolean(options.mobileUpperToHighOctave) && /^[A-G]$/.test(typedChar)
+  );
+
+  const resolvedToken = resolveLeadToken(fullToken, scaleMap, { highOctave: effectiveHighOctave });
 
   // Check if text after wordEnd already has a space separator
   const restOfText = newValue.slice(wordEnd);

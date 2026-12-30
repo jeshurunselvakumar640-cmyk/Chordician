@@ -3,6 +3,8 @@
  * Uses backend endpoints only (never exposes TAVILY_KEY to the browser).
  */
 
+import { apiFetch } from '../utils/apiClient.js';
+
 export async function searchInternetSongs(query) {
   if (!query || typeof query !== 'string' || !query.trim()) {
     return {
@@ -14,7 +16,7 @@ export async function searchInternetSongs(query) {
   }
 
   try {
-    const response = await fetch('/api/import-internet/search', {
+    const response = await apiFetch('/api/import-internet/search', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
@@ -51,7 +53,7 @@ export async function extractInternetSong(url, title = '') {
   }
 
   try {
-    const response = await fetch('/api/import-internet/extract', {
+    const response = await apiFetch('/api/import-internet/extract', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'

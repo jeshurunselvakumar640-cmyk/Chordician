@@ -1,4 +1,4 @@
-import { fetchWithRetry } from '../utils/apiClient';
+import { fetchWithRetry, isDesktopTauriRuntime } from '../utils/apiClient';
 
 /**
  * Send Contact Message or Song Request to Jeshurun via EmailJS backend service
@@ -7,7 +7,9 @@ import { fetchWithRetry } from '../utils/apiClient';
  */
 export async function sendContactMessage(data) {
   try {
-    const endpoints = ['/api/contact', '/contact', 'http://localhost:3001/api/contact'];
+    const endpoints = isDesktopTauriRuntime()
+      ? ['/api/contact']
+      : ['/api/contact', '/contact', 'http://localhost:3001/api/contact'];
     let lastError = null;
 
     for (const endpoint of endpoints) {

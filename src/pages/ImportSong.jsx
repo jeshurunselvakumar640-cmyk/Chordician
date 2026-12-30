@@ -37,6 +37,7 @@ import LinkedChordPreviewEditor from '../components/SongView/LinkedChordPreviewE
 import KeyBadge from '../components/UI/KeyBadge';
 import ImportInternetModal from '../components/Modal/ImportInternetModal';
 import { ALL_KEYS } from '../utils/musicConstants.js';
+import { exportJsonFile } from '../services/desktopBridge.js';
 
 /**
  * Chordex Musical Scan Loading Experience
@@ -167,6 +168,13 @@ export default function ImportSong() {
     const validation = validateClientUrl(targetUrl);
     if (!validation.valid) {
       showToast(validation.error, 'warning');
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const offlineMsg = 'You are offline. Connect to the internet to import songs from webpage URLs.';
+      setUrlError(offlineMsg);
+      showToast(offlineMsg, 'warning');
       return;
     }
 
@@ -379,6 +387,13 @@ export default function ImportSong() {
       return;
     }
 
+    if (!selectedImagePreset && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const offlineMsg = 'You are offline. Connect to the internet to analyze chord sheet images with Gemini Vision.';
+      setImageError(offlineMsg);
+      showToast(offlineMsg, 'warning');
+      return;
+    }
+
     setIsAnalyzingImage(true);
     setImageLoadingStep(1);
     setImageLoadingMessage('Reading & preprocessing chord sheet image...');
@@ -458,13 +473,7 @@ export default function ImportSong() {
 
   const handleDownloadJSON = () => {
     if (!analysisResult?.song) return;
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(analysisResult.song, null, 2));
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `${analysisResult.song.title || 'imported_song'}.json`);
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
+    exportJsonFile(analysisResult.song, `${analysisResult.song.title || 'imported_song'}.json`);
     showToast('Song JSON downloaded', 'info');
   };
 

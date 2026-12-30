@@ -1,11 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import {
   auth,
-  db,
-  doc,
-  getDoc,
-  setDoc,
-  updateDoc,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   signOut,
@@ -16,6 +11,7 @@ import { updateProfile } from 'firebase/auth';
 import { OWNER_EMAIL, OWNER_DEFAULT_NAME, isUserOwner } from '../utils/authConstants.js';
 import { unregisterNotificationToken, initNotificationOnboarding } from '../services/fcmService.js';
 import { initUserProfileSync, clearLocalUserData } from '../services/userSyncService.js';
+import { apiFetch } from '../utils/apiClient.js';
 
 export { OWNER_EMAIL, OWNER_DEFAULT_NAME, isUserOwner };
 
@@ -55,58 +51,45 @@ export function AuthProvider({ children }) {
     return songCreatorUid === currentUser.uid;
   }, [currentUser, isOwner]);
 
-  // Synchronize user profile with Firestore (/users/{uid})
+  // Synchronize user profile via trusted backend endpoint (/api/user-profile/sync)
   const syncUserProfile = useCallback(async (user, extraData = {}) => {
-    if (!user || !db) return null;
+    if (!user || user.isAnonymous) return null;
+
+    const ownerFlag = (user.email || '').toLowerCase() === OWNER_EMAIL.toLowerCase();
+    const defaultName = ownerFlag ? OWNER_DEFAULT_NAME : (user.displayName || 'Musician');
+    const fallbackProfile = {
+      uid: user.uid,
+      email: user.email || '',
+      displayName: extraData.displayName || defaultName,
+      role: ownerFlag ? 'owner' : 'viewer'
+    };
 
     try {
-      const userRef = doc(db, 'users', user.uid);
-      const userSnap = await getDoc(userRef);
-
-      const isUserOwner = (user.email || '').toLowerCase() === OWNER_EMAIL.toLowerCase();
-      const defaultName = isUserOwner ? OWNER_DEFAULT_NAME : (user.displayName || 'Musician');
-      const finalName = extraData.displayName || defaultName;
-
-      if (!userSnap.exists()) {
-        // Create new user profile document
-        const newProfile = {
-          uid: user.uid,
-          email: user.email || '',
-          displayName: finalName,
-          role: isUserOwner ? 'owner' : 'viewer',
-          createdAt: new Date().toISOString(),
-          lastLoginAt: new Date().toISOString()
-        };
-        await setDoc(userRef, newProfile);
-        setUserProfile(newProfile);
-        return newProfile;
-      } else {
-        // Update existing user document
-        const existingData = userSnap.data();
-        const updatedData = {
-          ...existingData,
-          displayName: extraData.displayName || existingData.displayName || finalName,
-          role: isUserOwner ? 'owner' : (existingData.role || 'viewer'),
-          lastLoginAt: new Date().toISOString()
-        };
-        await updateDoc(userRef, {
-          lastLoginAt: updatedData.lastLoginAt,
-          role: updatedData.role,
-          ...(extraData.displayName ? { displayName: extraData.displayName } : {})
-        });
-        setUserProfile(updatedData);
-        return updatedData;
+      const idToken = typeof user.getIdToken === 'function' ? await user.getIdToken() : null;
+      if (!idToken) {
+        setUserProfile(fallbackProfile);
+        return fallbackProfile;
       }
+
+      const res = await apiFetch('/api/user-profile/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${idToken}`
+        },
+        body: JSON.stringify(extraData.displayName ? { displayName: extraData.displayName } : {})
+      });
+
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success && json.profile) {
+        setUserProfile(json.profile);
+        return json.profile;
+      }
+
+      setUserProfile(fallbackProfile);
+      return fallbackProfile;
     } catch (err) {
-      console.warn('[Auth] Failed to sync user profile with Firestore:', err);
-      // Fallback local profile if Firestore write is restricted
-      const isUserOwner = (user.email || '').toLowerCase() === OWNER_EMAIL.toLowerCase();
-      const fallbackProfile = {
-        uid: user.uid,
-        email: user.email || '',
-        displayName: isUserOwner ? OWNER_DEFAULT_NAME : (user.displayName || 'Musician'),
-        role: isUserOwner ? 'owner' : 'viewer'
-      };
+      console.warn('[Auth] User profile backend sync notice (using local profile fallback):', err?.message || err);
       setUserProfile(fallbackProfile);
       return fallbackProfile;
     }

@@ -1,16 +1,13 @@
 import { getMessaging, getToken, onMessage, isSupported as isMessagingSupported } from 'firebase/messaging';
 import {
   collection,
-  doc,
-  setDoc,
-  deleteDoc,
-  serverTimestamp,
   query,
   orderBy,
   limit,
   onSnapshot
 } from 'firebase/firestore';
-import { db, app, auth, ensureAuthReady } from '../firebase/config.js';
+import { db, app, auth } from '../firebase/config.js';
+import { apiFetch, isDesktopTauriRuntime } from '../utils/apiClient.js';
 
 const FCM_TOKEN_ID_KEY = 'chordician_fcm_token_id';
 const FCM_TOKEN_VAL_KEY = 'chordician_fcm_token_val';
@@ -20,7 +17,7 @@ const DEVICE_ID_KEY = 'chordician_device_id';
  * Checks whether Web Push Notifications and Service Workers are supported in the current environment.
  */
 export function isPushNotificationSupported() {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || isDesktopTauriRuntime()) return false;
   return (
     'Notification' in window &&
     'serviceWorker' in navigator &&
@@ -121,24 +118,28 @@ export async function requestNotificationToken(user = null) {
       return { success: false, error: 'No FCM registration token received from provider.', permission };
     }
 
-    // Persist token to dedicated /fcm_tokens collection
-    await ensureAuthReady();
-    const targetUserId = user?.uid || getOrCreateDeviceId();
-    const tokenId = createTokenDocId(targetUserId, token);
-    const tokenDocRef = doc(db, 'fcm_tokens', tokenId);
+    // Persist token via trusted backend endpoint (/api/notifications/register-token)
+    const deviceId = getOrCreateDeviceId();
+    const activeAuthUser = user || (auth?.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser : null);
+    const headers = { 'Content-Type': 'application/json' };
+    if (activeAuthUser && typeof activeAuthUser.getIdToken === 'function') {
+      try {
+        const idToken = await activeAuthUser.getIdToken();
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      } catch {}
+    }
 
-    const tokenPayload = {
-      token,
-      userId: targetUserId,
-      email: user?.email || '',
-      displayName: user?.displayName || (user ? 'Musician' : 'Guest Musician'),
-      platform: 'web',
-      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp()
-    };
+    const regRes = await apiFetch('/api/notifications/register-token', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ token, platform: 'web', deviceId })
+    });
+    const regData = await regRes.json().catch(() => ({}));
+    if (!regRes.ok || !regData.success) {
+      throw new Error(regData.error || 'Failed to register notification token on server.');
+    }
 
-    await setDoc(tokenDocRef, tokenPayload, { merge: true });
+    const tokenId = regData.tokenId || createTokenDocId(activeAuthUser?.uid || deviceId, token);
 
     // Store in local storage for cleanup on logout or disable
     try {
@@ -161,16 +162,29 @@ export async function requestNotificationToken(user = null) {
  */
 export async function unregisterNotificationToken(user = null) {
   let tokenId = null;
+  let storedToken = null;
   try {
     tokenId = localStorage.getItem(FCM_TOKEN_ID_KEY);
+    storedToken = localStorage.getItem(FCM_TOKEN_VAL_KEY);
   } catch {}
 
   const targetId = tokenId || (user?.uid ? createTokenDocId(user.uid, '') : null);
 
-  if (targetId && db) {
+  if (targetId) {
     try {
-      const tokenDocRef = doc(db, 'fcm_tokens', targetId);
-      await deleteDoc(tokenDocRef);
+      const headers = { 'Content-Type': 'application/json' };
+      const activeAuthUser = user || (auth?.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser : null);
+      if (activeAuthUser && typeof activeAuthUser.getIdToken === 'function') {
+        try {
+          const idToken = await activeAuthUser.getIdToken();
+          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+        } catch {}
+      }
+      await apiFetch('/api/notifications/unregister-token', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ tokenId: targetId, token: storedToken || '' })
+      });
     } catch (err) {
       console.warn('[FCM Service] Token removal notice:', err);
     }
@@ -420,7 +434,7 @@ export async function triggerNewSongNotification(songId) {
       headers['Authorization'] = `Bearer ${idToken}`;
     }
 
-    const response = await fetch('/api/notifications/notify-new-song', {
+    const response = await apiFetch('/api/notifications/notify-new-song', {
       method: 'POST',
       headers,
       body: JSON.stringify({ songId })
@@ -447,7 +461,7 @@ export async function sendOwnerNotification({ title, message, url = '/songs' }) 
 
   try {
     const idToken = await auth.currentUser.getIdToken();
-    const response = await fetch('/api/notifications/send', {
+    const response = await apiFetch('/api/notifications/send', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

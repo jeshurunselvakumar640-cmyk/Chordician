@@ -14,25 +14,38 @@ service cloud.firestore {
       );
     }
 
-    // 1. Songbook Library (Global Shared)
+    // 1. Songbook Library
+    // Public reading is preserved; all writes are enforced through the authenticated backend (/api/songs + Admin SDK).
     match /songs/{songId} {
-      allow read, write: if true;
+      allow read: if true;
+      allow create, update, delete: if false;
     }
 
-    // 2. FCM Push Notification Tokens
+    // 2. FCM Push Notification Tokens (Server-only via /api/notifications + Admin SDK)
+    // Blocks direct client reads/writes to protect user emails, tokens, and device metadata.
     match /fcm_tokens/{tokenId} {
-      allow read, write: if true;
+      allow read, write: if false;
     }
 
-    // 3. User Profiles (Strict User Isolation - Account A cannot access Account B)
+    // 3. Notification Broadcast Logs (Server-only via Admin SDK)
+    match /notification_logs/{logId} {
+      allow read, write: if false;
+    }
+
+    // 4. User Profiles (Strict User Isolation)
     match /users/{userId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
 
-    // 4. Global Communion Setlist (Shared Across All Accounts, Write restricted to authorized musicians/owners)
+    // 5. Global Communion Setlist (Shared Read, Restricted Write)
     match /communion/{docId} {
       allow read: if true;
       allow write: if isAuthorizedMusician();
+    }
+
+    // 6. Default deny rule for all other collections
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

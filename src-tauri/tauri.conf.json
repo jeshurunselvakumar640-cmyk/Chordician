@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Chordician",
+  "version": "4.5.0",
+  "identifier": "com.chordician.app",
+  "build": {
+    "beforeDevCommand": "npm run client",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Chordician",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 360,
+        "minHeight": 640,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true,
+        "preventOverflow": true,
+        "useHttpsScheme": true,
+        "backgroundColor": "#0b0f19"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' tauri: ipc: http://tauri.localhost https://tauri.localhost http://ipc.localhost https://ipc.localhost; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; worker-src 'self' blob:; frame-src 'self' blob: https://*.firebaseapp.com; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http://localhost:3001 http://127.0.0.1:3001 https://chordician.vercel.app https://*.googleapis.com https://*.firebaseapp.com https://*.gstatic.com https://*.google-analytics.com wss://*.firebaseio.com https://api.emailjs.com;",
+      "devCsp": "default-src 'self' tauri: ipc: http://tauri.localhost https://tauri.localhost http://ipc.localhost https://ipc.localhost http://localhost:5173 ws://localhost:5173; script-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:5173 https://www.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: http://localhost:5173; worker-src 'self' blob:; frame-src 'self' blob: https://*.firebaseapp.com; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http://localhost:5173 ws://localhost:5173 http://localhost:3001 http://127.0.0.1:3001 https://chordician.vercel.app https://*.googleapis.com https://*.firebaseapp.com https://*.gstatic.com https://*.google-analytics.com wss://*.firebaseio.com https://api.emailjs.com;"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "digestAlgorithm": "sha256",
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": false
+      }
+    }
+  }
+}
