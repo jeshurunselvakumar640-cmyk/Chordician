@@ -1,4 +1,4 @@
-import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
+import { cleanupOutdatedCaches, matchPrecache, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { NetworkOnly, StaleWhileRevalidate, CacheFirst } from 'workbox-strategies';
 import { ExpirationPlugin } from 'workbox-expiration';
@@ -17,7 +17,6 @@ self.addEventListener('message', (event) => {
 
 // 1. Navigation fallback for Single Page App routing: always try fresh network HTML when online, precache when offline
 const navigationNetworkOnly = new NetworkOnly();
-const precacheHtmlFallback = createHandlerBoundToURL('/index.html');
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
@@ -37,7 +36,11 @@ registerRoute(
           return response;
         }
       } catch {}
-      return precacheHtmlFallback(params);
+      const cached = await matchPrecache('/index.html');
+      if (cached) {
+        return cached;
+      }
+      return fetch(params.request);
     },
     {
       denylist: [/^\/api/]
