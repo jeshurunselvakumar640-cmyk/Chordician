@@ -300,6 +300,19 @@ export async function getSongById(id) {
   }
 }
 
+async function parseApiJsonResponse(res) {
+  const rawText = await res.text();
+  if (!rawText) return {};
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    return {
+      success: false,
+      error: `Server returned an invalid response (HTTP ${res.status}).`
+    };
+  }
+}
+
 /**
  * Add a new song to Firestore via Trusted Backend (/api/songs)
  */
@@ -322,9 +335,9 @@ export async function addSong(songData) {
       body: JSON.stringify(songData)
     });
 
-    const data = await res.json();
+    const data = await parseApiJsonResponse(res);
     if (!res.ok || !data.success) {
-      return { id: null, error: data.error || 'Failed to create song' };
+      return { id: null, error: data.error || `Failed to create song (HTTP ${res.status})` };
     }
 
     invalidateSongCache();
@@ -358,9 +371,9 @@ export async function updateSong(id, songData) {
       body: JSON.stringify(songData)
     });
 
-    const data = await res.json();
+    const data = await parseApiJsonResponse(res);
     if (!res.ok || !data.success) {
-      return { success: false, error: data.error || 'Failed to update song' };
+      return { success: false, error: data.error || `Failed to update song (HTTP ${res.status})` };
     }
 
     invalidateSongCache(id);
@@ -394,9 +407,9 @@ export async function deleteSong(id) {
       }
     });
 
-    const data = await res.json();
+    const data = await parseApiJsonResponse(res);
     if (!res.ok || !data.success) {
-      return { success: false, error: data.error || 'Failed to delete song' };
+      return { success: false, error: data.error || `Failed to delete song (HTTP ${res.status})` };
     }
 
     invalidateSongCache(id);
